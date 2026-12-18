@@ -9,6 +9,9 @@ import {
 } from "date-fns-jalali";
 
 export const IRAN_TIME_ZONE = "Asia/Tehran";
+export const MAX_NUMERIC_15_2_CENTS = 999_999_999_999_999;
+export const MAX_INSTALLMENT_COUNT = 600;
+export const MAX_INTEREST_RATE = 999.99;
 
 const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 
@@ -22,6 +25,38 @@ export function toLatinDigits(value: string): string {
   return value
     .replace(/[\u06F0-\u06F9]/g, (digit) => String(digit.charCodeAt(0) - 0x06F0))
     .replace(/[\u0660-\u0669]/g, (digit) => String(digit.charCodeAt(0) - 0x0660));
+}
+
+/** Parse a strict base-10 decimal with at most two fractional digits. */
+export function parseDecimalInput(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const normalized = toLatinDigits(String(value)).trim();
+  if (!/^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Parse a positive safe integer from a number or digit string. */
+export function parsePositiveIntegerInput(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const normalized = toLatinDigits(String(value)).trim();
+  if (!/^\d+$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** Parse a positive PostgreSQL serial/integer key without accepting prefixes. */
+export function parseDatabaseId(value: unknown): number | null {
+  const id = parsePositiveIntegerInput(value);
+  return id !== null && id <= 2_147_483_647 ? id : null;
+}
+
+/** Convert a supported currency value to its stored 0.01-unit integer. */
+export function amountToCents(value: unknown): number | null {
+  const amount = parseDecimalInput(value);
+  if (amount === null) return null;
+  const cents = Math.round(amount * 100);
+  return Number.isSafeInteger(cents) ? cents : null;
 }
 
 const iranDateFormatter = new Intl.DateTimeFormat("en-US", {
@@ -46,17 +81,20 @@ export function getIranTodayISO(date: Date = new Date()): string {
 /** Parse a `YYYY-MM-DD` Gregorian key as a local date at noon (DST-safe). */
 export function parseISODate(value: string | Date | null | undefined): Date {
   if (value instanceof Date) return new Date(value.getTime());
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value || "");
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
   if (!match) return new Date(NaN);
-  return new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]),
-    12,
-    0,
-    0,
-    0
-  );
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utcDate.getUTCFullYear() !== year ||
+    utcDate.getUTCMonth() !== month - 1 ||
+    utcDate.getUTCDate() !== day
+  ) {
+    return new Date(NaN);
+  }
+  return new Date(year, month - 1, day, 12, 0, 0, 0);
 }
 
 /** Format a Date as a Gregorian `YYYY-MM-DD` key. */
@@ -143,8 +181,11 @@ export function normalizeDateInput(value: unknown): string | null {
   const trimmed = value.trim();
   // Gregorian ISO keys (what we store). Years below 1700 are Jalali dates
   // typed with dashes (e.g. 1403-05-01), so they go through the Jalali parser.
-  const iso = /^(\d{4})-\d{2}-\d{2}$/.exec(toLatinDigits(trimmed));
-  if (iso && Number(iso[1]) >= 1700) return toLatinDigits(trimmed);
+  const latinInput = toLatinDigits(trimmed);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(latinInput);
+  if (iso && Number(iso[1]) >= 1700) {
+    return Number.isNaN(parseISODate(latinInput).getTime()) ? null : latinInput;
+  }
   return parseJalaliInput(trimmed);
 }
 
@@ -213,24 +254,24 @@ export function formatDateTime(date: string | Date | null | undefined): string {
   return jalaliDateTimeFormatter.format(d);
 }
 
+function generateCodeSuffix(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
 export function generateMemberCode(): string {
-  const prefix = "M";
-  const timestamp = Date.now().toString().slice(-6);
-  const random = Math.floor(Math.random() * 1000)
-    .toString()
-    .padStart(3, "0");
-  return `${prefix}${timestamp}${random}`;
+  return `M${Date.now().toString().slice(-6)}${generateCodeSuffix()}`;
 }
 
 export function generateLoanCode(): string {
-  const prefix = "L";
-  const timestamp = Date.now().toString().slice(-6);
-  const random = Math.floor(Math.random() * 1000)
-    .toString()
-    .padStart(3, "0");
-  return `${prefix}${timestamp}${random}`;
+  return `L${Date.now().toString().slice(-6)}${generateCodeSuffix()}`;
 }
 
+/**
+ * Calculate a one-time flat interest amount on the full principal. Interest is
+ * collected separately when the loan is disbursed; installments repay principal
+ * only. Values are rounded up to the smallest stored currency unit (0.01 Rial).
+ */
 export function calculateInstallments(
   principal: number,
   interestRate: number,
@@ -240,28 +281,75 @@ export function calculateInstallments(
   totalPayable: number;
   totalInterest: number;
 } {
-  if (interestRate === 0) {
-    const installmentAmount = principal / installmentCount;
-    return {
-      installmentAmount: Math.ceil(installmentAmount),
-      totalPayable: principal,
-      totalInterest: 0,
-    };
+  if (
+    !Number.isFinite(principal) ||
+    principal <= 0 ||
+    !Number.isFinite(interestRate) ||
+    interestRate < 0 ||
+    interestRate > MAX_INTEREST_RATE ||
+    !Number.isInteger(installmentCount) ||
+    installmentCount < 1 ||
+    installmentCount > MAX_INSTALLMENT_COUNT
+  ) {
+    throw new RangeError("Loan amount, interest rate, or installment count is out of range");
   }
 
-  const monthlyRate = interestRate / 100 / 12;
-  const installmentAmount =
-    (principal * monthlyRate * Math.pow(1 + monthlyRate, installmentCount)) /
-    (Math.pow(1 + monthlyRate, installmentCount) - 1);
+  const principalCents = Math.round(principal * 100);
+  if (!Number.isSafeInteger(principalCents) || principalCents > MAX_NUMERIC_15_2_CENTS) {
+    throw new RangeError("Loan amount exceeds the database numeric range");
+  }
+  const rateBasisPoints = Math.round(interestRate * 100);
+  if (Math.abs(interestRate * 100 - rateBasisPoints) > 1e-8) {
+    throw new RangeError("Interest rate supports at most two decimal places");
+  }
 
-  const totalPayable = installmentAmount * installmentCount;
-  const totalInterest = totalPayable - principal;
+  const principalBigInt = BigInt(principalCents);
+  const interestNumerator = principalBigInt * BigInt(rateBasisPoints);
+  const totalInterestCents = Number(
+    (interestNumerator + BigInt(9_999)) / BigInt(10_000)
+  );
+  const totalPayableCents = principalCents + totalInterestCents;
+  if (
+    !Number.isSafeInteger(totalInterestCents) ||
+    !Number.isSafeInteger(totalPayableCents) ||
+    totalPayableCents > MAX_NUMERIC_15_2_CENTS
+  ) {
+    throw new RangeError("Total payable amount exceeds the database numeric range");
+  }
 
+  const installmentAmountCents = Math.ceil(principalCents / installmentCount);
   return {
-    installmentAmount: Math.ceil(installmentAmount),
-    totalPayable: Math.ceil(totalPayable),
-    totalInterest: Math.ceil(totalInterest),
+    installmentAmount: installmentAmountCents / 100,
+    totalPayable: totalPayableCents / 100,
+    totalInterest: totalInterestCents / 100,
   };
+}
+
+/** Split principal into installments whose sum is exactly the original amount. */
+export function splitAmountIntoInstallments(
+  principal: number,
+  installmentCount: number
+): number[] {
+  if (
+    !Number.isFinite(principal) ||
+    principal <= 0 ||
+    !Number.isInteger(installmentCount) ||
+    installmentCount < 1 ||
+    installmentCount > MAX_INSTALLMENT_COUNT
+  ) {
+    throw new RangeError("Loan amount or installment count is out of range");
+  }
+  const totalCents = Math.round(principal * 100);
+  if (!Number.isSafeInteger(totalCents) || totalCents > MAX_NUMERIC_15_2_CENTS) {
+    throw new RangeError("Loan amount exceeds the database numeric range");
+  }
+  const baseCents = Math.floor(totalCents / installmentCount);
+  const remainderCents = totalCents - baseCents * installmentCount;
+
+  return Array.from(
+    { length: installmentCount },
+    (_, index) => (baseCents + (index < remainderCents ? 1 : 0)) / 100
+  );
 }
 
 /** @deprecated Use `addJalaliMonthsISO` for stored dates. */

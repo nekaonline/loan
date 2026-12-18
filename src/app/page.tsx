@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Sidebar from "@/components/Sidebar";
 import Dashboard from "@/components/Dashboard";
 import Members from "@/components/Members";
@@ -29,14 +29,12 @@ export default function Home() {
   const [currentPage, setCurrentPage] = useState("dashboard");
   const [loginForm, setLoginForm] = useState({ username: "", password: "" });
   const [loginError, setLoginError] = useState("");
+  const [requiresPasswordChange, setRequiresPasswordChange] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
   const [initError, setInitError] = useState("");
 
-  useEffect(() => {
-    checkAuth();
-  }, []);
-
-  async function checkAuth() {
+  const checkAuth = useCallback(async () => {
     // Never leave the user stuck on the loading screen: give up after 20s.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20_000);
@@ -62,23 +60,33 @@ export default function Home() {
       clearTimeout(timer);
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(checkAuth);
+  }, [checkAuth]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setLoggingIn(true);
     setLoginError("");
     try {
+      const requestBody = requiresPasswordChange
+        ? { ...loginForm, newPassword }
+        : loginForm;
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(loginForm),
+        body: JSON.stringify(requestBody),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.requiresPasswordChange) setRequiresPasswordChange(true);
         setLoginError(data.error || "خطا در ورود");
         return;
       }
+      setRequiresPasswordChange(false);
+      setNewPassword("");
       setUser(data.user);
     } catch {
       setLoginError("ارتباط با سرور برقرار نشد");
@@ -147,9 +155,11 @@ export default function Home() {
                   className="form-input text-lg py-3"
                   placeholder="admin"
                   value={loginForm.username}
-                  onChange={(e) =>
-                    setLoginForm({ ...loginForm, username: e.target.value })
-                  }
+                  onChange={(e) => {
+                    setLoginForm({ ...loginForm, username: e.target.value });
+                    setRequiresPasswordChange(false);
+                    setNewPassword("");
+                  }}
                 />
               </div>
               <div>
@@ -162,11 +172,32 @@ export default function Home() {
                   className="form-input text-lg py-3"
                   placeholder="••••••••"
                   value={loginForm.password}
-                  onChange={(e) =>
-                    setLoginForm({ ...loginForm, password: e.target.value })
-                  }
+                  onChange={(e) => {
+                    setLoginForm({ ...loginForm, password: e.target.value });
+                    setRequiresPasswordChange(false);
+                    setNewPassword("");
+                  }}
                 />
               </div>
+              {requiresPasswordChange && (
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    رمز تازه (حداقل ۱۲ نویسه)
+                  </label>
+                  <input
+                    required
+                    minLength={12}
+                    type="password"
+                    autoComplete="new-password"
+                    className="form-input text-lg py-3"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                  <p className="text-xs text-amber-700 mt-2">
+                    حساب قدیمی باید پیش از ورود، رمز کوتاه یا پیش‌فرض را تغییر دهد.
+                  </p>
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={loggingIn}
@@ -176,10 +207,8 @@ export default function Home() {
               </button>
             </form>
 
-            <div className="mt-6 p-4 bg-blue-50 rounded-xl text-xs text-blue-600 text-center">
-              <div className="font-semibold mb-1">اطلاعات ورود پیش‌فرض:</div>
-              <div>نام کاربری: <strong>admin</strong></div>
-              <div>رمز عبور: <strong>admin123</strong></div>
+            <div className="mt-6 p-4 bg-blue-50 rounded-xl text-xs text-blue-700 text-center leading-6">
+              در نصب تازه، نام کاربری مدیر <strong>admin</strong> است. پیش از راه‌اندازی، رمز یکتای مدیر را با مقدار <code dir="ltr">INITIAL_ADMIN_PASSWORD</code> در فایل <code dir="ltr">.env.local</code> تنظیم کنید؛ رمز پیش‌فرض ناامن ساخته نمی‌شود.
             </div>
           </div>
 

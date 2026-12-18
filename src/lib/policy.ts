@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import { settings } from "@/db/schema";
 import { or, eq } from "drizzle-orm";
+import { MAX_NUMERIC_15_2_CENTS } from "@/lib/utils";
 
 export interface LoanPolicy {
   maxLoanAmount: number;
@@ -28,23 +29,30 @@ export async function getLoanPolicy(): Promise<LoanPolicy> {
     );
 
   const values = new Map(rows.map((row) => [row.key, Number(row.value)]));
-  const positive = (key: string, fallback: number) => {
+  const positive = (key: string, fallback: number, maximum: number) => {
     const value = values.get(key);
     return value !== undefined && Number.isFinite(value) && value > 0
-      ? value
+      ? Math.min(value, maximum)
       : fallback;
   };
+  const maximumStoredAmount = MAX_NUMERIC_15_2_CENTS / 100;
 
   return {
-    maxLoanAmount: positive("max_loan_amount", DEFAULT_POLICY.maxLoanAmount),
+    maxLoanAmount: positive(
+      "max_loan_amount",
+      DEFAULT_POLICY.maxLoanAmount,
+      maximumStoredAmount
+    ),
     maxManagerLoanAmount: positive(
       "max_loan_amount_manager",
-      DEFAULT_POLICY.maxManagerLoanAmount
+      DEFAULT_POLICY.maxManagerLoanAmount,
+      maximumStoredAmount
     ),
     maxActiveLoansPerMember: Math.floor(
       positive(
         "max_active_loans_per_member",
-        DEFAULT_POLICY.maxActiveLoansPerMember
+        DEFAULT_POLICY.maxActiveLoansPerMember,
+        10_000
       )
     ),
   };

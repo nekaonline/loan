@@ -63,8 +63,8 @@ src/
     uploads.ts            attachment storage in ./uploads (PDF/JPG/PNG/WEBP, max 5 MB)
     export.ts             client-side Excel export helper
   instrumentation.ts      starts schedulers on the Node runtime
-scripts/smoke-test.mjs    end-to-end API test (100 checks) — DESTRUCTIVE, test DB only
-tests/core.test.ts        unit tests (dates, policy, rate limit, backup validation)
+scripts/smoke-test.mjs    end-to-end API test (104 checks) — DESTRUCTIVE, test DB only
+tests/core.test.ts        unit tests (dates, loan math, policy, rate limit, backup validation)
 next.config.ts            allowedDevOrigins for LAN (see §8)
 drizzle.config.ts         reads DATABASE_URL from .env.local/.env (fallback postgres:123@127.0.0.1/loan_db)
 .env.example              documented env vars
@@ -101,7 +101,8 @@ loan_disbursement, installment_payment, fee, other) · `sms_log_status` (sent, f
 ### Creating / upgrading the schema
 - Fresh DB: `npm run db:push` (drizzle-kit, creates all 14 tables). **Required once.**
 - `POST /api/init` (called on every page load) runs `ensureSchema()` (adds post-v1 tables/columns),
-  creates `admin/admin123` if there are no users, and inserts missing default settings.
+  creates the initial `admin` account only when `INITIAL_ADMIN_PASSWORD` is configured with a strong unique value,
+  and inserts missing default settings. There is no built-in default password; remove the env variable after setup.
 - If base tables are missing, `/api/init` returns a clear Persian error telling the user to run
   `npm run db:push`; the login screen shows it.
 
@@ -117,17 +118,14 @@ loan_disbursement, installment_payment, fee, other) · `sms_log_status` (sent, f
 - Create: amount > 0, installmentCount ≥ 1. Cap = `max_loan_amount` for admin,
   `min(max_loan_amount, max_loan_amount_manager)` for others. Non-admins also limited by
   `max_active_loans_per_member` (counts pending+approved+active).
-- Installment math (`calculateInstallments`): 0% → `ceil(principal/n)`, total = principal;
-  otherwise annuity with monthly rate = rate/100/12, amounts `ceil`ed.
-- Disburse (only from `approved`): sets disbursement/first installment dates (default: today / +1 Jalali month),
-  generates `n` installments on the **same Jalali day each month** (`addJalaliMonthsISO`),
-  inserts a negative `loan_disbursement` fund transaction.
+- Interest math (`calculateInstallments`) is flat and one-time: `upfrontInterest = ceil(principal × rate / 100)` to the stored precision; `totalPayable = principal + upfrontInterest`; each installment repays principal only (`principal / n`). Any fractional remainder is distributed across installments so their sum equals the principal.
+- Disburse (only from `approved`): sets disbursement/first installment dates (default: today / +1 Jalali month), generates `n` principal-only installments on the **same Jalali day each month** (`addJalaliMonthsISO`), and atomically inserts a negative `loan_disbursement` transaction plus a separate positive `fee` transaction for upfront interest. The interest is recorded as paid at disbursement; remaining balance starts at the principal.
 - Delete (admin): not allowed for `active`; removes attachments (+files), guarantorships,
   reminder logs, installments in one transaction.
 
 ### 5.3 Payments & receipts
-`POST /api/installments/:id/pay` — rejects already-paid and non-positive amounts; receiptNo defaults to
-`RC-<jalaliYYYYMMDD>-<installmentId>-<4 random>`; updates loan paid/remaining/status; inserts
+`POST /api/installments/:id/pay` — rejects already-paid and non-exact scheduled amounts; receiptNo defaults to
+`RC-<jalaliYYYYMMDD>-<installmentId>-<32 hex random>`; atomically updates installment and loan balances and inserts
 `installment_payment` fund transaction. Public receipt page `/receipt/<receiptNo>` shows it with QR.
 
 ### 5.4 Public inquiry
@@ -151,7 +149,8 @@ Optional (no default row, saved from Settings page for melipayamak): `sms_userna
 ### 5.7 Backups
 JSON payload version `1.1` with members, loans, installments, fundTransactions, settings, users (no
 passwords), guarantors, guarantorships, attachments (metadata only — files in `uploads/` are NOT
-included), reportTemplates. Dry-run validation before restore. Restore = delete + upsert inside one
+included), reportTemplates. JSON import/export is capped at 50 MiB; dry-run checks supported versions,
+array/object structure, and per-table/total row limits before restore. Restore = delete + upsert inside one
 transaction (users are not restored/deleted). Snapshots stored in `backups` table, retention enforced.
 Scheduler checks hourly (first check 1h after server start).
 
@@ -165,10 +164,10 @@ Scheduler checks hourly (first check 1h after server start).
 | GET/POST `/api/users`, PUT/DELETE `/api/users/:id` | admin (PUT self allowed) | users |
 | GET/POST `/api/members`, GET/PUT/DELETE `/api/members/:id` | read any · write ≠viewer · delete admin (soft-delete if member has loans) | members (`?search&page&limit&active`) |
 | GET/POST `/api/guarantors`, GET/PUT/DELETE `/api/guarantors/:id` | read any · write ≠viewer | guarantors |
-| GET/POST `/api/loans`, GET/PUT/DELETE `/api/loans/:id` | PUT body `action: approve|disburse|reject` or general edit | loans (GET list ignores filters; paginated `page&limit`) |
+| GET/POST `/api/loans`, GET/PUT/DELETE `/api/loans/:id` | PUT body `action: approve|disburse|reject` or general edit | loans (GET list supports `search&status&memberId&page&limit`) |
 | GET/POST/DELETE `/api/loans/:id/guarantors` (`?id=` for delete) | write ≠viewer | link guarantors |
 | GET `/api/installments` (`?status&memberId&loanId&overdue=true`) · POST `/api/installments/:id/pay` | pay ≠viewer | installments |
-| GET/POST `/api/attachments` (`?loanId`, multipart `file, loanId, category, description`), GET/DELETE `/api/attachments/:id` | write ≠viewer | documents |
+| GET/POST `/api/attachments` (`?loanId`, multipart `file, loanId, category, description`), GET/DELETE `/api/attachments/:id` | read any authenticated role · write/delete ≠viewer | documents |
 | GET/POST `/api/fund` | write ≠viewer | transactions + balance |
 | GET `/api/dashboard` | any | dashboard stats |
 | GET `/api/reports/debtors` · GET `/api/reports/management?from&to` (Jalali or ISO) | any | reports |
@@ -185,18 +184,19 @@ Date inputs accept Gregorian ISO **or** Jalali (`1403/06/10`, `1403-06-10`, Pers
 ## 7. Running & testing
 
 ```bash
-npm install
-cp .env.example .env.local        # set DATABASE_URL, JWT_SECRET
-npm run db:push                   # create tables (fresh DB)
+npm ci                            # install from the lockfile
+cp .env.example .env.local        # set DATABASE_URL, JWT_SECRET, INITIAL_ADMIN_PASSWORD
+npm run db:push                   # create/upgrade tables (fresh or changed schema)
 npm run dev                       # dev on 0.0.0.0:3000
-npm run build && npm start        # production on 0.0.0.0:3000 (build needs DATABASE_URL set)
-npm test                          # unit tests (5)
+npm run build && npm start        # production on 0.0.0.0:3000
+npm test                          # unit tests
 npm run typecheck
-BASE_URL=http://localhost:3000 npm run smoke   # 100 API checks — TEST DB ONLY (creates/deletes/restores)
+npm run lint
+BASE_URL=http://localhost:3000 npm run smoke   # full API smoke — TEST DB ONLY (creates/deletes/restores)
 ```
 
-`npm run lint` currently reports **11 pre-existing issues** (react-hooks `set-state-in-effect` /
-`immutability` in components, a few unused vars). They are not regressions; don't panic about them.
+The Windows 11 one-time installation and click-to-launch procedure is in `WINDOWS-11-SETUP.md`; the
+launcher is `start-loan-app.bat`. Keep the smoke test pointed only at a disposable test database.
 
 ### Testing in the Arena sandbox (no Postgres/browser preinstalled, apt blocked)
 - Postgres: `npm i embedded-postgres` in `/tmp/pg`, start with a small script
@@ -235,6 +235,7 @@ BASE_URL=http://localhost:3000 npm run smoke   # 100 API checks — TEST DB ONLY
 | 2026-11-24 | PR #1 `4ef538e` | Jalali dates everywhere (`date-fns-jalali`, JalaliDatePicker, ISO storage), management reports with Excel/PDF export. |
 | 2026-11-28 | PR #2 `369d669` | Applied patch from a lost session (`01a20bdb-…patch`, generated against `977650f`, superset of PR #1): guarantors, public inquiry, receipts + QR, attachments, stored/auto backups with retention & dry-run, loan caps per role & active-loan limit, SMS reminder dedupe, report templates & date filters, rate limiting, `ensureSchema`, schedulers, unit tests. |
 | 2026-11-28 | PR #3 | LAN fixes (allowedDevOrigins, http-safe cookie, `-H 0.0.0.0` scripts, DB connect timeout, clear init/DB errors on login screen, 20 s load timeout); fixed loan delete failing when loan had attachments/guarantors; fixed literal `\u200c` on Backup page; `normalizeDateInput` treats `1403-06-10` as Jalali; `drizzle.config.ts` reads env + `npm run db:push`; added `scripts/smoke-test.mjs` (100 checks), `.env.example`, Persian README, this AGENTS.md. |
+| 2026-12-18 | — | Replaced amortized interest with one-time flat interest collected separately at disbursement; monthly installments repay principal only, upfront interest is reflected in loan payments and the fund ledger; new-loan form reads configured default rate/count. |
 
 ## 10. Working agreements with the user
 

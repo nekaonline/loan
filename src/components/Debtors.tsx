@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { formatNumber, formatDate, getIranTodayISO } from "@/lib/utils";
 
 interface Debtor {
@@ -27,9 +27,7 @@ export default function Debtors() {
   const [sending, setSending] = useState(false);
   const [smsResult, setSmsResult] = useState<{ sent: number; failed: number } | null>(null);
 
-  useEffect(() => { fetchDebtors(); }, []);
-
-  async function fetchDebtors() {
+  const fetchDebtors = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/reports/debtors");
@@ -40,7 +38,9 @@ export default function Debtors() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => { void Promise.resolve().then(fetchDebtors); }, [fetchDebtors]);
 
   async function openMember(debtor: Debtor) {
     setSelectedMember(debtor);

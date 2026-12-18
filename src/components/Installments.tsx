@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { formatDate, formatNumber, getIranTodayISO } from "@/lib/utils";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 import ReceiptViewer from "@/components/ReceiptViewer";
@@ -41,9 +41,7 @@ export default function Installments() {
   const [smsMessage, setSmsMessage] = useState("");
   const [receiptCode, setReceiptCode] = useState<string | null>(null);
 
-  useEffect(() => { fetchInstallments(); }, [filter, overdue]);
-
-  async function fetchInstallments() {
+  const fetchInstallments = useCallback(async () => {
     setLoading(true);
     try {
       let url = "/api/installments?";
@@ -57,7 +55,9 @@ export default function Installments() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [filter, overdue]);
+
+  useEffect(() => { void Promise.resolve().then(fetchInstallments); }, [fetchInstallments]);
 
   async function handlePay(e: React.FormEvent) {
     e.preventDefault();
@@ -69,8 +69,10 @@ export default function Installments() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payForm),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setPayModal(null);
+        setReceiptCode(data.installment?.receiptNo || null);
         fetchInstallments();
       }
     } finally {
@@ -244,7 +246,8 @@ export default function Installments() {
             <form onSubmit={handlePay} className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">مبلغ پرداختی (ریال) *</label>
-                <input type="number" required className="form-input" value={payForm.amount} onChange={e => setPayForm({ ...payForm, amount: e.target.value })} />
+                <input type="number" required readOnly className="form-input bg-gray-100" value={payForm.amount} />
+                <p className="text-xs text-gray-500 mt-1">ثبت پرداخت برای مبلغ کامل قسط انجام می‌شود.</p>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">تاریخ پرداخت</label>
@@ -255,7 +258,7 @@ export default function Installments() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">شماره رسید</label>
+                <label className="block text-sm font-medium text-gray-700 mb-1">شماره مرجع داخلی (اختیاری)</label>
                 <input className="form-input" value={payForm.receiptNo} onChange={e => setPayForm({ ...payForm, receiptNo: e.target.value })} />
               </div>
               <div>

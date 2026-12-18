@@ -14,7 +14,9 @@
 
 const BASE = (process.env.BASE_URL || "http://localhost:3000").replace(/\/$/, "");
 const ADMIN_USER = process.env.ADMIN_USER || "admin";
-const ADMIN_PASS = process.env.ADMIN_PASS || "admin123";
+const ADMIN_PASS = process.env.ADMIN_PASS || process.env.INITIAL_ADMIN_PASSWORD || "SmokeTest-Admin-2026!";
+const MANAGER_PASS = "Manager-Test-2026!";
+const VIEWER_PASS = "Viewer-Test-2026!";
 
 let passed = 0;
 const failures = [];
@@ -94,22 +96,22 @@ async function main() {
   section("Users & roles");
   const managerName = `mgr${uniq}`;
   const viewerName = `view${uniq}`;
-  r = await admin("POST", "/api/users", { username: managerName, password: "pass1234", fullName: "کارشناس تست", role: "manager" });
+  r = await admin("POST", "/api/users", { username: managerName, password: MANAGER_PASS, fullName: "کارشناس تست", role: "manager" });
   check("create manager user", r.status === 201, JSON.stringify(r.data));
   const managerId = r.data?.user?.id;
-  r = await admin("POST", "/api/users", { username: viewerName, password: "pass1234", fullName: "مشاهده‌گر تست", role: "viewer" });
+  r = await admin("POST", "/api/users", { username: viewerName, password: VIEWER_PASS, fullName: "مشاهده‌گر تست", role: "viewer" });
   check("create viewer user", r.status === 201);
   const viewerId = r.data?.user?.id;
-  r = await admin("POST", "/api/users", { username: managerName, password: "x", fullName: "dup" });
+  r = await admin("POST", "/api/users", { username: managerName, password: MANAGER_PASS, fullName: "duplicate" });
   check("duplicate username rejected", r.status === 400);
   r = await admin("GET", "/api/users");
   check("list users", r.status === 200 && r.data.users.some((u) => u.username === managerName));
 
   const manager = client();
   const viewer = client();
-  r = await manager("POST", "/api/auth/login", { username: managerName, password: "pass1234" });
+  r = await manager("POST", "/api/auth/login", { username: managerName, password: MANAGER_PASS });
   check("manager login", r.status === 200);
-  r = await viewer("POST", "/api/auth/login", { username: viewerName, password: "pass1234" });
+  r = await viewer("POST", "/api/auth/login", { username: viewerName, password: VIEWER_PASS });
   check("viewer login", r.status === 200);
   r = await viewer("GET", "/api/users");
   check("viewer cannot list users -> 403", r.status === 403);
@@ -137,6 +139,8 @@ async function main() {
   check("update member", r.status === 200 && r.data?.member?.city === "ساری");
   r = await admin("GET", `/api/members/${member?.id}`);
   check("member detail", r.status === 200 && Array.isArray(r.data.loans));
+  r = await admin("GET", `/api/members/${member?.id}junk`);
+  check("malformed member ID rejected", r.status === 400);
   const nid2 = `11${uniq}2`.slice(-10);
   r = await admin("POST", "/api/members", { firstName: "حذفی", lastName: "تست", nationalId: nid2, phone: "09110000000" });
   const tempMemberId = r.data?.member?.id;
@@ -166,25 +170,47 @@ async function main() {
   check("zero amount rejected", r.status === 400);
   r = await admin("POST", "/api/loans", { memberId: member?.id, amount: "200000000", installmentCount: "12" });
   check("admin over fund cap rejected", r.status === 400);
-  r = await manager("POST", "/api/loans", { memberId: member?.id, amount: "12000000", interestRate: "0", installmentCount: "12", requestDate: "1403/05/01" });
+  r = await manager("POST", "/api/loans", { memberId: member?.id, amount: "12000000", interestRate: "0.5", installmentCount: "12", requestDate: "1403/05/01" });
   check("manager creates loan", r.status === 201, JSON.stringify(r.data));
   const loan = r.data?.loan;
-  check("installment amount = 1,000,000", Number(loan?.installmentAmount) === 1000000, loan?.installmentAmount);
+  check("flat 0.5% interest is 60,000 Rial upfront", Number(loan?.totalPayable) === 12060000, loan?.totalPayable);
+  check("principal installment amount = 1,000,000", Number(loan?.installmentAmount) === 1000000, loan?.installmentAmount);
   r = await manager("POST", "/api/loans", { memberId: member?.id, amount: "1000000", installmentCount: "2" });
   check("max active loans per member enforced", r.status === 400);
   r = await admin("GET", "/api/loans");
   check("list loans", r.status === 200 && r.data.loans.some((l) => l.id === loan?.id));
+  r = await admin("GET", `/api/loans?memberId=${member?.id}&status=pending&search=${encodeURIComponent(loan?.loanCode || "")}`);
+  check("loan list search/status/member filters combine", r.status === 200 && r.data.total === 1 && r.data.loans[0]?.id === loan?.id, JSON.stringify(r.data));
+  r = await admin("GET", `/api/loans?memberId=${member?.id}&status=paid`);
+  check("loan status filter returns no mismatches", r.status === 200 && r.data.total === 0);
+  r = await admin("GET", "/api/loans?status=unknown");
+  check("invalid loan status filter rejected", r.status === 400);
+  r = await admin("GET", "/api/loans?memberId=12abc");
+  check("invalid member ID filter rejected", r.status === 400);
+  r = await admin("GET", `/api/loans?search=${"x".repeat(201)}`);
+  check("oversized loan search rejected", r.status === 400);
   r = await admin("PUT", `/api/loans/${loan?.id}`, { action: "disburse" });
   check("cannot disburse before approval", r.status === 400);
   r = await admin("PUT", `/api/loans/${loan?.id}`, { action: "approve" });
   check("approve loan", r.status === 200 && r.data?.loan?.status === "approved");
   r = await admin("PUT", `/api/loans/${loan?.id}`, { action: "disburse", disbursementDate: "1403/05/10", firstInstallmentDate: "1403/06/10" });
-  check("disburse loan", r.status === 200 && r.data?.loan?.status === "active", JSON.stringify(r.data));
+  check("disburse loan and collect upfront interest", r.status === 200 && r.data?.loan?.status === "active" && Number(r.data?.loan?.paidAmount) === 60000 && Number(r.data?.loan?.remainingAmount) === 12000000, JSON.stringify(r.data));
+  r = await admin("GET", `/api/loans/${loan?.id}`);
+  check("upfront interest receipt is reflected in loan detail", r.status === 200 && Number(r.data?.loan?.upfrontInterestPaid) === 60000 && Number(r.data?.loan?.upfrontInterestDue) === 60000, JSON.stringify(r.data?.loan));
+  r = await admin("PUT", `/api/loans/${loan?.id}`, { action: "approve" });
+  check("active loan cannot be approved again", r.status === 409);
+  r = await admin("PUT", `/api/loans/${loan?.id}`, { amount: "13000000" });
+  check("disbursed loan terms cannot be edited", r.status === 409);
+  r = await admin("PUT", `/api/loans/${loan?.id}`, { action: "disburse" });
+  check("disbursement cannot be duplicated", r.status === 400);
   r = await admin("GET", `/api/loans/${loan?.id}`);
   check("12 installments generated", r.status === 200 && r.data.installments.length === 12, String(r.data?.installments?.length));
   const insts = r.data?.installments || [];
+  check("installments repay principal only", insts.every((inst) => Number(inst.amount) === 1000000 && Number(inst.interestAmount) === 0), JSON.stringify(insts.slice(0, 2)));
   check("first due date = 1403/06/10 (2024-08-31)", insts[0]?.dueDate === "2024-08-31", insts[0]?.dueDate);
   check("monthly Jalali schedule (2nd = 1403/07/10 = 2024-10-01)", insts[1]?.dueDate === "2024-10-01", insts[1]?.dueDate);
+  r = await admin("GET", "/api/fund");
+  check("upfront interest recorded separately in fund", r.status === 200 && r.data.transactions.some((tx) => tx.type === "fee" && Number(tx.amount) === 60000 && tx.description.includes(loan?.loanCode)), JSON.stringify(r.data?.transactions?.slice(0, 3)));
 
   section("Loan guarantors & attachments");
   r = await admin("POST", `/api/loans/${loan?.id}/guarantors`, { guarantorId, notes: "ضمانت تست" });
@@ -195,7 +221,7 @@ async function main() {
   const form = new FormData();
   form.append("file", new Blob(["%PDF-1.4 test"], { type: "application/pdf" }), "test.pdf");
   form.append("loanId", String(loan?.id));
-  form.append("category", "contract");
+  form.append("category", "other");
   r = await admin("POST", "/api/attachments", form);
   check("upload PDF attachment", r.status === 201, JSON.stringify(r.data));
   const attachmentId = r.data?.attachment?.id;
@@ -206,8 +232,16 @@ async function main() {
   check("reject non PDF/image upload", r.status === 400);
   r = await admin("GET", `/api/attachments?loanId=${loan?.id}`);
   check("list attachments", r.status === 200 && r.data.attachments.length === 1);
-  r = await admin("GET", `/api/attachments/${attachmentId}`);
-  check("download attachment", r.status === 200 && String(r.data).startsWith("%PDF"));
+  r = await admin("GET", "/api/attachments?loanId=12abc");
+  check("malformed attachment loan ID rejected", r.status === 400);
+  r = await anon("GET", `/api/attachments?loanId=${loan?.id}`);
+  check("anonymous user cannot list attachments", r.status === 401);
+  r = await anon("GET", `/api/attachments/${attachmentId}`);
+  check("anonymous user cannot download attachments", r.status === 401);
+  r = await viewer("GET", `/api/attachments/${attachmentId}`);
+  check("authenticated viewer can read attachments", r.status === 200 && String(r.data).startsWith("%PDF"));
+  r = await viewer("DELETE", `/api/attachments/${attachmentId}`);
+  check("viewer cannot delete attachments", r.status === 403);
 
   section("Installments, receipts, public inquiry");
   r = await admin("GET", `/api/installments?loanId=${loan?.id}`);
@@ -218,14 +252,25 @@ async function main() {
   check("viewer cannot pay -> 403", r.status === 403);
   r = await admin("POST", `/api/installments/${insts[0]?.id}/pay`, { amount: "-5" });
   check("negative payment rejected", r.status === 400);
-  r = await admin("POST", `/api/installments/${insts[0]?.id}/pay`, { paidDate: "1403/06/09" });
-  check("pay installment #1", r.status === 200, JSON.stringify(r.data));
-  const receiptNo = r.data?.installment?.receiptNo;
-  check("receipt number generated", /^RC-/.test(receiptNo || ""), receiptNo);
+  r = await admin("POST", `/api/installments/${insts[0]?.id}/pay`, { amount: "1" });
+  check("payment amount must equal the scheduled installment", r.status === 400);
+  const paymentRace = await Promise.all([
+    admin("POST", `/api/installments/${insts[0]?.id}/pay`, { amount: insts[0]?.amount, paidDate: "1403/06/09" }),
+    admin("POST", `/api/installments/${insts[0]?.id}/pay`, { amount: insts[0]?.amount, paidDate: "1403/06/09" }),
+  ]);
+  const successfulPayment = paymentRace.find((payment) => payment.status === 200);
+  check(
+    "concurrent payment is recorded exactly once",
+    paymentRace.filter((payment) => payment.status === 200).length === 1 &&
+      paymentRace.filter((payment) => payment.status === 409).length === 1,
+    JSON.stringify(paymentRace.map((payment) => payment.status))
+  );
+  const receiptNo = successfulPayment?.data?.installment?.receiptNo;
+  check("receipt number has a cryptographic random suffix", /^RC-\d{8}-\d+-[A-F0-9]{32}$/.test(receiptNo || ""), receiptNo);
   r = await admin("POST", `/api/installments/${insts[0]?.id}/pay`, {});
-  check("double payment rejected", r.status === 400);
+  check("double payment rejected", r.status === 409);
   r = await admin("GET", `/api/loans/${loan?.id}`);
-  check("loan paid/remaining updated", Number(r.data?.loan?.paidAmount) === 1000000 && Number(r.data?.loan?.remainingAmount) === 11000000,
+  check("loan paid/remaining includes upfront interest + first principal payment", Number(r.data?.loan?.paidAmount) === 1060000 && Number(r.data?.loan?.remainingAmount) === 11000000,
     `${r.data?.loan?.paidAmount}/${r.data?.loan?.remainingAmount}`);
   r = await anon("GET", `/api/public/receipt/${encodeURIComponent(receiptNo)}`);
   check("public receipt lookup", r.status === 200 && r.data?.receipt?.loanCode === loan?.loanCode, JSON.stringify(r.data));
@@ -279,6 +324,14 @@ async function main() {
   check("backup dry-run validation", r.status === 200 && r.data?.valid === true, JSON.stringify(r.data));
   r = await admin("POST", "/api/backup", { dryRun: true, version: "1" });
   check("invalid backup rejected", r.status === 400);
+  r = await admin("POST", "/api/backup", { dryRun: "true", version: "1.1", data: {} });
+  check("invalid dry-run flag rejected", r.status === 400);
+  r = await admin("POST", "/api/backup", {
+    dryRun: true,
+    version: "1.1",
+    data: { members: [], loans: [null], installments: [], fundTransactions: [], settings: [], users: [] },
+  });
+  check("malformed backup rows rejected", r.status === 400);
   r = await admin("POST", "/api/backups");
   check("create stored snapshot", r.status === 201, JSON.stringify(r.data));
   const snapId = r.data?.backup?.id;
@@ -299,12 +352,12 @@ async function main() {
 
   section("Cleanup / delete rules");
   r = await admin("DELETE", `/api/loans/${loan?.id}`);
-  check("active loan cannot be deleted", r.status === 400);
+  check("active loan cannot be deleted", r.status === 409);
   r = await admin("POST", "/api/loans", { memberId: member?.id, amount: "1000000", installmentCount: "2" });
   const loan2 = r.data?.loan;
   check("admin can exceed active-loan count", r.status === 201);
   const f2 = new FormData();
-  f2.append("file", new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" }), "a.png");
+  f2.append("file", new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: "image/png" }), "a.png");
   f2.append("loanId", String(loan2?.id));
   await admin("POST", "/api/attachments", f2);
   await admin("POST", `/api/loans/${loan2?.id}/guarantors`, { guarantorId });
@@ -320,7 +373,7 @@ async function main() {
   check("delete viewer user", r.status === 200);
   r = await admin("PUT", `/api/users/${managerId}`, { fullName: "کارشناس", role: "manager", isActive: false });
   check("deactivate manager user", r.status === 200);
-  r = await client()("POST", "/api/auth/login", { username: managerName, password: "pass1234" });
+  r = await client()("POST", "/api/auth/login", { username: managerName, password: MANAGER_PASS });
   check("inactive user cannot log in", r.status === 401);
   await admin("POST", "/api/settings", {
     settings: Object.fromEntries(

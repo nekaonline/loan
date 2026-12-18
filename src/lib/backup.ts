@@ -18,6 +18,11 @@ import {
 import { desc, eq } from "drizzle-orm";
 import { formatDateTime, getJalaliISODate } from "@/lib/utils";
 import { ensureSchema } from "@/lib/schema-setup";
+import { isRecord } from "@/lib/validation";
+
+export const MAX_BACKUP_SIZE_BYTES = 50 * 1024 * 1024;
+export const MAX_BACKUP_ROWS_PER_TABLE = 50_000;
+export const MAX_BACKUP_TOTAL_ROWS = 200_000;
 
 export interface BackupPayload {
   version: string;
@@ -66,7 +71,7 @@ export async function buildBackupPayload(exportedBy: string): Promise<BackupPayl
     db.select().from(reportTemplates),
   ]);
 
-  return {
+  const payload: BackupPayload = {
     version: "1.1",
     exportDate: new Date().toISOString(),
     exportDateJalali: formatDateTime(new Date()),
@@ -84,6 +89,11 @@ export async function buildBackupPayload(exportedBy: string): Promise<BackupPayl
       reportTemplates: allTemplates,
     },
   };
+  const validation = validateBackupPayload(payload);
+  if (!validation.valid) {
+    throw new Error(`Generated backup exceeds supported limits: ${validation.issues.join("; ")}`);
+  }
+  return payload;
 }
 
 export interface BackupValidation {
@@ -96,10 +106,14 @@ export interface BackupValidation {
 export function validateBackupPayload(payload: unknown): BackupValidation {
   const issues: string[] = [];
   const counts: Record<string, number> = {};
-  const root = payload as Partial<BackupPayload> | null;
 
-  if (!root || typeof root !== "object" || !root.version || !root.data) {
-    return { valid: false, counts, issues: ["ساختار فایل پشتیبان معتبر نیست"] };
+  if (
+    !isRecord(payload) ||
+    typeof payload.version !== "string" ||
+    !["1.0", "1.1"].includes(payload.version) ||
+    !isRecord(payload.data)
+  ) {
+    return { valid: false, counts, issues: ["ساختار یا نسخه فایل پشتیبان معتبر نیست"] };
   }
 
   const required = [
@@ -110,20 +124,38 @@ export function validateBackupPayload(payload: unknown): BackupValidation {
     "settings",
     "users",
   ];
-  for (const key of required) {
-    const value = (root.data as Record<string, unknown>)[key];
-    if (!Array.isArray(value)) issues.push(`بخش ${key} وجود ندارد`);
-    else counts[key] = value.length;
-  }
-
-  for (const key of [
+  const optional = [
     "guarantors",
     "guarantorships",
     "attachments",
     "reportTemplates",
-  ]) {
-    const value = (root.data as Record<string, unknown>)[key];
-    counts[key] = Array.isArray(value) ? value.length : 0;
+  ];
+  let totalRows = 0;
+
+  for (const key of [...required, ...optional]) {
+    const value = payload.data[key];
+    if (value === undefined && optional.includes(key)) {
+      counts[key] = 0;
+      continue;
+    }
+    if (!Array.isArray(value)) {
+      issues.push(`بخش ${key} باید آرایه باشد`);
+      continue;
+    }
+
+    counts[key] = value.length;
+    totalRows += value.length;
+    if (value.length > MAX_BACKUP_ROWS_PER_TABLE) {
+      issues.push(`تعداد ردیف‌های بخش ${key} از حد مجاز بیشتر است`);
+      continue;
+    }
+    if (value.some((row) => !isRecord(row))) {
+      issues.push(`ساختار ردیف‌های بخش ${key} معتبر نیست`);
+    }
+  }
+
+  if (totalRows > MAX_BACKUP_TOTAL_ROWS) {
+    issues.push("تعداد کل ردیف‌های فایل پشتیبان از حد مجاز بیشتر است");
   }
 
   return { valid: issues.length === 0, counts, issues };
@@ -302,12 +334,16 @@ export async function createBackupSnapshot(
   await ensureSchema();
   const payload = await buildBackupPayload(exportedBy);
   const content = JSON.stringify(payload);
+  const sizeBytes = Buffer.byteLength(content, "utf8");
+  if (sizeBytes > MAX_BACKUP_SIZE_BYTES) {
+    throw new Error("حجم نسخه پشتیبان از سقف ۵۰ مگابایت بیشتر است");
+  }
   const filename = `backup-${getJalaliISODate()}.json`;
   const checksum = createHash("sha256").update(content).digest("hex");
 
   const [backup] = await db
     .insert(backups)
-    .values({ filename, version: payload.version, content, size: content.length, checksum, source, createdBy: createdBy ?? null })
+    .values({ filename, version: payload.version, content, size: sizeBytes, checksum, source, createdBy: createdBy ?? null })
     .returning();
 
   const [retention] = await db

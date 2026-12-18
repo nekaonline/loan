@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { installments, loans, members } from "@/db/schema";
-import { eq, and, lte, gte, desc, or, like } from "drizzle-orm";
+import { eq, and, lte, desc } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
-import { getIranTodayISO } from "@/lib/utils";
+import { getIranTodayISO, parseDatabaseId } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,12 +12,35 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const status = searchParams.get("status") || "";
-    const memberId = searchParams.get("memberId") || "";
-    const loanId = searchParams.get("loanId") || "";
+    const requestedStatus = (searchParams.get("status") || "").trim();
+    const statuses = ["pending", "paid", "overdue"] as const;
+    if (requestedStatus && !statuses.includes(requestedStatus as (typeof statuses)[number])) {
+      return NextResponse.json({ error: "وضعیت قسط معتبر نیست" }, { status: 400 });
+    }
+    const memberIdParam = (searchParams.get("memberId") || "").trim();
+    const memberId = memberIdParam ? parseDatabaseId(memberIdParam) : null;
+    if (memberIdParam && memberId === null) {
+      return NextResponse.json({ error: "شناسه عضو معتبر نیست" }, { status: 400 });
+    }
+    const loanIdParam = (searchParams.get("loanId") || "").trim();
+    const loanId = loanIdParam ? parseDatabaseId(loanIdParam) : null;
+    if (loanIdParam && loanId === null) {
+      return NextResponse.json({ error: "شناسه وام معتبر نیست" }, { status: 400 });
+    }
     const overdue = searchParams.get("overdue") === "true";
 
-    let query = db
+    const filters = [];
+    if (requestedStatus) filters.push(eq(installments.status, requestedStatus as (typeof statuses)[number]));
+    if (memberId !== null) filters.push(eq(installments.memberId, memberId));
+    if (loanId !== null) filters.push(eq(installments.loanId, loanId));
+    if (overdue) {
+      filters.push(and(
+        eq(installments.status, "pending"),
+        lte(installments.dueDate, getIranTodayISO())
+      ));
+    }
+
+    const query = db
       .select({
         id: installments.id,
         loanId: installments.loanId,
@@ -40,32 +63,12 @@ export async function GET(req: NextRequest) {
       })
       .from(installments)
       .leftJoin(loans, eq(installments.loanId, loans.id))
-      .leftJoin(members, eq(installments.memberId, members.id))
-      .$dynamic();
+      .leftJoin(members, eq(installments.memberId, members.id));
 
-    if (status) {
-      query = query.where(eq(installments.status, status as "pending" | "paid" | "overdue"));
-    }
-
-    if (memberId) {
-      query = query.where(eq(installments.memberId, parseInt(memberId)));
-    }
-
-    if (loanId) {
-      query = query.where(eq(installments.loanId, parseInt(loanId)));
-    }
-
-    if (overdue) {
-      const today = getIranTodayISO();
-      query = query.where(
-        and(
-          eq(installments.status, "pending"),
-          lte(installments.dueDate, today)
-        )
-      );
-    }
-
-    const results = await query.orderBy(desc(installments.dueDate));
+    const where = filters.length ? and(...filters) : undefined;
+    const results = await query
+      .where(where)
+      .orderBy(desc(installments.dueDate));
 
     return NextResponse.json({ installments: results });
   } catch (error) {

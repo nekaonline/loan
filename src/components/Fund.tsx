@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { formatNumber, formatDate, getIranTodayISO } from "@/lib/utils";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 
@@ -29,7 +29,7 @@ const typeLabels: Record<string, string> = {
   withdrawal: "💸 برداشت",
   loan_disbursement: "📤 پرداخت وام",
   installment_payment: "📥 دریافت قسط",
-  fee: "🏷️ کارمزد",
+  fee: "🏷️ سود پیش‌پرداخت / کارمزد",
   other: "📝 سایر",
 };
 
@@ -60,9 +60,7 @@ export default function Fund() {
   });
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { fetchFund(); }, [page]);
-
-  async function fetchFund() {
+  const fetchFund = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/fund?page=${page}&limit=20`);
@@ -74,7 +72,9 @@ export default function Fund() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [page]);
+
+  useEffect(() => { void Promise.resolve().then(fetchFund); }, [fetchFund]);
 
   async function searchMembers(q: string) {
     if (q.length < 2) return;

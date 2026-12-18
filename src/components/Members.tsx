@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { formatDate, getIranTodayISO } from "@/lib/utils";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 
@@ -75,12 +75,7 @@ export default function Members() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    fetchMembers();
-    fetchGuarantors();
-  }, [page, search]);
-
-  async function fetchMembers() {
+  const fetchMembers = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(
@@ -94,9 +89,9 @@ export default function Members() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [page, search]);
 
-  async function fetchGuarantors() {
+  const fetchGuarantors = useCallback(async () => {
     try {
       const res = await fetch("/api/guarantors");
       if (res.ok) {
@@ -106,7 +101,14 @@ export default function Members() {
     } catch {
       // Guarantor list is optional for the form.
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void Promise.all([
+      Promise.resolve().then(fetchMembers),
+      Promise.resolve().then(fetchGuarantors),
+    ]);
+  }, [fetchMembers, fetchGuarantors]);
 
   function openAdd() {
     setEditMember(null);

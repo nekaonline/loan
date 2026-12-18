@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   formatDate,
   formatNumber,
   calculateInstallments,
   getIranTodayISO,
+  parseDecimalInput,
+  parsePositiveIntegerInput,
 } from "@/lib/utils";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 import ReceiptViewer from "@/components/ReceiptViewer";
@@ -33,6 +35,8 @@ interface Loan {
   memberLastName: string;
   memberCode: string;
   memberPhone: string;
+  upfrontInterestDue?: string;
+  upfrontInterestPaid?: string;
 }
 
 interface Member {
@@ -54,12 +58,12 @@ interface Installment {
   receiptNo?: string;
 }
 
-function emptyLoanForm() {
+function emptyLoanForm(interestRate = "4", installmentCount = "12") {
   return {
     memberId: "",
     amount: "",
-    interestRate: "4",
-    installmentCount: "12",
+    interestRate,
+    installmentCount,
     purpose: "",
     requestDate: getIranTodayISO(),
     notes: "",
@@ -91,8 +95,8 @@ export default function Loans() {
   const [showDetail, setShowDetail] = useState<{ loan: Loan; installments: Installment[] } | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [memberSearch, setMemberSearch] = useState("");
+  const [loanDefaults, setLoanDefaults] = useState({ interestRate: "4", installmentCount: "12" });
   const [form, setForm] = useState(emptyLoanForm());
-  const [preview, setPreview] = useState({ installmentAmount: 0, totalPayable: 0, totalInterest: 0 });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [payModal, setPayModal] = useState<{ loan: Loan; installment: Installment } | null>(null);
@@ -103,20 +107,26 @@ export default function Loans() {
   const [newGuarantorId, setNewGuarantorId] = useState("");
   const [receiptCode, setReceiptCode] = useState<string | null>(null);
 
-  useEffect(() => { fetchLoans(); }, [page]);
-
-  useEffect(() => {
-    if (form.amount && form.installmentCount) {
-      const p = calculateInstallments(
-        parseFloat(form.amount) || 0,
-        parseFloat(form.interestRate) || 0,
-        parseInt(form.installmentCount) || 1
-      );
-      setPreview(p);
+  const preview = useMemo(() => {
+    const zeroPreview = { installmentAmount: 0, totalPayable: 0, totalInterest: 0 };
+    const principal = parseDecimalInput(form.amount);
+    const interestRate = parseDecimalInput(form.interestRate);
+    const installmentCount = parsePositiveIntegerInput(form.installmentCount);
+    if (
+      principal === null || principal <= 0 ||
+      interestRate === null || interestRate < 0 ||
+      installmentCount === null
+    ) {
+      return zeroPreview;
+    }
+    try {
+      return calculateInstallments(principal, interestRate, installmentCount);
+    } catch {
+      return zeroPreview;
     }
   }, [form.amount, form.interestRate, form.installmentCount]);
 
-  async function fetchLoans() {
+  const fetchLoans = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/loans?page=${page}&limit=15`);
@@ -128,7 +138,35 @@ export default function Loans() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [page]);
+
+  useEffect(() => { void Promise.resolve().then(fetchLoans); }, [fetchLoans]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.settings) return;
+        const interestRate = String(data.settings.default_interest_rate ?? "").trim();
+        const installmentCount = String(data.settings.default_installment_count ?? "").trim();
+        const parsedRate = Number(interestRate);
+        const parsedCount = Number(installmentCount);
+
+        setLoanDefaults((current) => ({
+          interestRate:
+            interestRate && Number.isFinite(parsedRate) && parsedRate >= 0
+              ? String(parsedRate)
+              : current.interestRate,
+          installmentCount:
+            installmentCount && Number.isInteger(parsedCount) && parsedCount > 0
+              ? String(parsedCount)
+              : current.installmentCount,
+        }));
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   async function searchMembers(q: string) {
     if (q.length < 2) return;
@@ -238,8 +276,10 @@ export default function Loans() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payForm),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setPayModal(null);
+        setReceiptCode(data.installment?.receiptNo || null);
         fetchLoans();
         if (showDetail) {
           const r = await fetch(`/api/loans/${payModal.loan.id}`);
@@ -257,7 +297,7 @@ export default function Loans() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-[#1e3a5f]">💰 مدیریت وام‌ها</h1>
-        <button onClick={() => { setForm(emptyLoanForm()); setError(""); setShowModal(true); }} className="btn btn-primary">
+        <button onClick={() => { setForm(emptyLoanForm(loanDefaults.interestRate, loanDefaults.installmentCount)); setError(""); setShowModal(true); }} className="btn btn-primary">
           ➕ درخواست وام جدید
         </button>
       </div>
@@ -307,7 +347,7 @@ export default function Loans() {
                           <button onClick={() => handleAction(loan.id, "approve")} className="btn btn-sm btn-success">✅ تأیید</button>
                         )}
                         {loan.status === "approved" && (
-                          <button onClick={() => handleAction(loan.id, "disburse")} className="btn btn-sm btn-primary">💸 پرداخت</button>
+                          <button onClick={() => handleAction(loan.id, "disburse")} className="btn btn-sm btn-primary">💸 پرداخت + سود</button>
                         )}
                         {loan.status === "pending" && (
                           <button onClick={() => handleAction(loan.id, "reject")} className="btn btn-sm btn-danger">❌</button>
@@ -376,7 +416,7 @@ export default function Loans() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">نرخ سود (%)</label>
-                  <input type="number" step="0.1" className="form-input" value={form.interestRate} onChange={e => setForm({...form, interestRate: e.target.value})} />
+                  <input type="number" min="0" step="0.1" className="form-input" value={form.interestRate} onChange={e => setForm({...form, interestRate: e.target.value})} />
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">تعداد اقساط</label>
@@ -389,15 +429,15 @@ export default function Loans() {
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 grid grid-cols-3 gap-4 text-sm">
                   <div className="text-center">
                     <div className="text-blue-800 font-bold text-lg">{formatNumber(preview.installmentAmount)}</div>
-                    <div className="text-blue-600 text-xs">مبلغ هر قسط (ریال)</div>
+                    <div className="text-blue-600 text-xs">مبلغ هر قسط از اصل وام (ریال)</div>
                   </div>
                   <div className="text-center">
                     <div className="text-blue-800 font-bold text-lg">{formatNumber(preview.totalPayable)}</div>
-                    <div className="text-blue-600 text-xs">مجموع پرداختی (ریال)</div>
+                    <div className="text-blue-600 text-xs">جمع اقساط + سود پیش‌پرداخت (ریال)</div>
                   </div>
                   <div className="text-center">
                     <div className="text-orange-600 font-bold text-lg">{formatNumber(preview.totalInterest)}</div>
-                    <div className="text-orange-600 text-xs">مجموع سود (ریال)</div>
+                    <div className="text-orange-600 text-xs">سود پیش‌پرداخت (ریال)</div>
                   </div>
                 </div>
               )}
@@ -449,10 +489,12 @@ export default function Loans() {
               </div>
               <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
                 <div className="font-bold text-[#1e3a5f] mb-2">جزئیات مالی</div>
-                <InfoRow label="مبلغ وام" value={`${formatNumber(parseFloat(showDetail.loan.amount))} ریال`} />
+                <InfoRow label="مبلغ اصل وام" value={`${formatNumber(parseFloat(showDetail.loan.amount))} ریال`} />
                 <InfoRow label="نرخ سود" value={`${showDetail.loan.interestRate}%`} />
+                <InfoRow label={showDetail.loan.disbursementDate ? "سود پیش‌پرداخت دریافت‌شده" : "سود پیش‌پرداخت هنگام پرداخت"} value={`${formatNumber(parseFloat(showDetail.loan.disbursementDate ? showDetail.loan.upfrontInterestPaid || "0" : showDetail.loan.upfrontInterestDue || "0"))} ریال`} />
                 <InfoRow label="تعداد اقساط" value={showDetail.loan.installmentCount.toString()} />
-                <InfoRow label="مبلغ هر قسط" value={`${formatNumber(parseFloat(showDetail.loan.installmentAmount))} ریال`} />
+                <InfoRow label="مبلغ هر قسط از اصل وام" value={`${formatNumber(parseFloat(showDetail.loan.installmentAmount))} ریال`} />
+                <InfoRow label="جمع کل اصل و سود" value={`${formatNumber(parseFloat(showDetail.loan.totalPayable))} ریال`} />
               </div>
             </div>
 
@@ -617,7 +659,7 @@ export default function Loans() {
               </div>
             )}
             {showDetail.loan.status === "approved" && (
-              <button onClick={() => handleAction(showDetail.loan.id, "disburse")} className="btn btn-primary mt-4">💸 پرداخت وام (فعال‌سازی)</button>
+              <button onClick={() => handleAction(showDetail.loan.id, "disburse")} className="btn btn-primary mt-4">💸 پرداخت وام و ثبت سود پیش‌پرداخت</button>
             )}
           </div>
         </div>
@@ -651,7 +693,8 @@ export default function Loans() {
             <form onSubmit={handlePayInstallment} className="space-y-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">مبلغ پرداختی (ریال)</label>
-                <input type="number" required className="form-input" value={payForm.amount} onChange={e => setPayForm({...payForm, amount: e.target.value})} />
+                <input type="number" required readOnly className="form-input bg-gray-100" value={payForm.amount} />
+                <p className="text-xs text-gray-500 mt-1">ثبت پرداخت برای مبلغ کامل قسط انجام می‌شود.</p>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">تاریخ پرداخت</label>
@@ -662,7 +705,7 @@ export default function Loans() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">شماره رسید</label>
+                <label className="block text-sm font-medium text-gray-700 mb-1">شماره مرجع داخلی (اختیاری)</label>
                 <input className="form-input" value={payForm.receiptNo} onChange={e => setPayForm({...payForm, receiptNo: e.target.value})} />
               </div>
               <div>

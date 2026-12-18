@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { verifyPassword, createToken } from "@/lib/auth";
+import {
+  createToken,
+  hashPassword,
+  passwordValidationError,
+  verifyPassword,
+} from "@/lib/auth";
+import { clientKey, rateLimit } from "@/lib/rate-limit";
+import { isRecord } from "@/lib/validation";
 
 function isHttpsRequest(req: NextRequest): boolean {
   if (process.env.COOKIE_SECURE === "true") return true;
@@ -13,11 +20,30 @@ function isHttpsRequest(req: NextRequest): boolean {
 
 export async function POST(req: NextRequest) {
   try {
-    const { username, password } = await req.json();
+    if (!rateLimit(`login:${clientKey(req.headers)}`, 10, 10 * 60_000)) {
+      return NextResponse.json(
+        { error: "تعداد تلاش‌های ورود زیاد است، لطفاً کمی بعد تلاش کنید" },
+        { status: 429 }
+      );
+    }
 
-    if (!username || !password) {
+    const body: unknown = await req.json().catch(() => null);
+    if (!isRecord(body) || typeof body.username !== "string" || typeof body.password !== "string") {
       return NextResponse.json(
         { error: "نام کاربری و رمز عبور الزامی است" },
+        { status: 400 }
+      );
+    }
+    const { username, password } = body;
+    if (!username.trim() || username.length > 100 || password.length === 0) {
+      return NextResponse.json(
+        { error: "نام کاربری یا رمز عبور معتبر نیست" },
+        { status: 400 }
+      );
+    }
+    if (new TextEncoder().encode(password).byteLength > 72) {
+      return NextResponse.json(
+        { error: "رمز عبور معتبر نیست" },
         { status: 400 }
       );
     }
@@ -41,6 +67,29 @@ export async function POST(req: NextRequest) {
         { error: "نام کاربری یا رمز عبور اشتباه است" },
         { status: 401 }
       );
+    }
+
+    // Existing installations may still have the former short/default password.
+    // Let the verified user rotate it once, then only issue a normal session.
+    if (passwordValidationError(password)) {
+      if (typeof body.newPassword !== "string") {
+        return NextResponse.json(
+          {
+            error: "رمز فعلی ضعیف یا پیش‌فرض است؛ برای ادامه، رمز تازه‌ای با حداقل ۱۲ نویسه انتخاب کنید.",
+            requiresPasswordChange: true,
+          },
+          { status: 428 }
+        );
+      }
+      const newPasswordError = passwordValidationError(body.newPassword);
+      if (newPasswordError) {
+        return NextResponse.json({ error: newPasswordError }, { status: 400 });
+      }
+      const passwordHash = await hashPassword(body.newPassword);
+      await db
+        .update(users)
+        .set({ password: passwordHash, updatedAt: new Date() })
+        .where(eq(users.id, user.id));
     }
 
     // Update last login

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 interface SettingsData {
   fund_name: string;
@@ -36,9 +36,7 @@ export default function Settings() {
   const [testing, setTesting] = useState(false);
   const [activeTab, setActiveTab] = useState("general");
 
-  useEffect(() => { fetchSettings(); }, []);
-
-  async function fetchSettings() {
+  const fetchSettings = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/settings");
@@ -49,7 +47,9 @@ export default function Settings() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => { void Promise.resolve().then(fetchSettings); }, [fetchSettings]);
 
   async function handleSave() {
     setSaving(true);

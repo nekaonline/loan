@@ -41,10 +41,15 @@ export async function findMemberForInquiry(
   nationalIdInput: string,
   phoneInput: string
 ): Promise<PublicInquiry | null> {
-  await ensureSchema();
+  if (nationalIdInput.length > 64 || phoneInput.length > 64) return null;
   const nationalId = normalize(nationalIdInput);
   const phone = normalize(phoneInput);
-  if (nationalId.length < 8 || phone.length < 4) return null;
+  if (
+    nationalId.length < 8 || nationalId.length > 20 ||
+    phone.length < 4 || phone.length > 15 ||
+    !/^\d+$/.test(nationalId) || !/^\d+$/.test(phone)
+  ) return null;
+  await ensureSchema();
 
   const [member] = await db
     .select({
@@ -118,9 +123,10 @@ export interface PublicReceipt {
 }
 
 export async function findReceipt(code: string): Promise<PublicReceipt | null> {
-  await ensureSchema();
+  if (code.length > 100 || /[\u0000-\u001F\u007F]/.test(code)) return null;
   const receiptNo = toLatinDigits(code).trim();
   if (!receiptNo) return null;
+  await ensureSchema();
 
   const [row] = await db
     .select({

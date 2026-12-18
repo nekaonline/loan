@@ -5,6 +5,7 @@ import { desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
 import { createBackupSnapshot } from "@/lib/backup";
+import { parseDatabaseId } from "@/lib/utils";
 
 async function adminSession() {
   const session = await getSession();
@@ -68,8 +69,8 @@ export async function DELETE(req: NextRequest) {
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
-  const id = Number(new URL(req.url).searchParams.get("id"));
-  if (!id) {
+  const id = parseDatabaseId(new URL(req.url).searchParams.get("id"));
+  if (id === null) {
     return NextResponse.json({ error: "شناسه پشتیبان معتبر نیست" }, { status: 400 });
   }
   await db.delete(backups).where(eq(backups.id, id));

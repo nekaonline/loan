@@ -4,12 +4,13 @@ import { defineConfig } from "drizzle-kit";
 // Same env files Next.js uses; the first file wins for each variable.
 config({ path: [".env.local", ".env"], quiet: true });
 
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error("DATABASE_URL is required for database migrations");
+}
+
 export default defineConfig({
   dialect: "postgresql",
   schema: "./src/db/schema.ts",
-  dbCredentials: {
-    url:
-      process.env.DATABASE_URL ||
-      "postgresql://postgres:123@127.0.0.1:5432/loan_db",
-  },
+  dbCredentials: { url: databaseUrl },
 });

@@ -4,6 +4,7 @@ import { reportTemplates } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
+import { parseDatabaseId } from "@/lib/utils";
 
 export async function GET() {
   const session = await getSession();
@@ -58,8 +59,8 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
   await ensureSchema();
 
-  const id = Number(new URL(req.url).searchParams.get("id"));
-  if (!id) {
+  const id = parseDatabaseId(new URL(req.url).searchParams.get("id"));
+  if (id === null) {
     return NextResponse.json({ error: "شناسه الگو معتبر نیست" }, { status: 400 });
   }
   await db.delete(reportTemplates).where(eq(reportTemplates.id, id));

@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { users, settings } from "@/db/schema";
-import { hashPassword } from "@/lib/auth";
+import {
+  hashPassword,
+  jwtSecretValidationError,
+  passwordValidationError,
+} from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
 import { count, sql } from "drizzle-orm";
 
@@ -23,18 +27,36 @@ export async function POST() {
     // Safe for every load: creates tables added in later versions.
     await ensureSchema();
 
+    if (jwtSecretValidationError()) {
+      return NextResponse.json(
+        { error: "برای راه‌اندازی امن، ابتدا یک JWT_SECRET تصادفی و یکتا با حداقل ۳۲ بایت در فایل .env.local تنظیم کنید." },
+        { status: 503 }
+      );
+    }
+
     // Check if already initialized
     const [existing] = await db.select({ count: count() }).from(users);
 
     if (existing.count === 0) {
-      const hashedPassword = await hashPassword("admin123");
+      const initialPassword = process.env.INITIAL_ADMIN_PASSWORD;
+      const passwordError = initialPassword
+        ? passwordValidationError(initialPassword)
+        : "رمز مدیر اولیه تنظیم نشده است";
+      if (!initialPassword || !initialPassword.trim() || passwordError) {
+        return NextResponse.json(
+          { error: "برای ساخت مدیر اولیه، INITIAL_ADMIN_PASSWORD را در .env.local روی رمز یکتای حداقل ۱۲ نویسه تنظیم و سرور را دوباره راه‌اندازی کنید." },
+          { status: 503 }
+        );
+      }
+
+      const hashedPassword = await hashPassword(initialPassword);
       await db.insert(users).values({
         username: "admin",
         password: hashedPassword,
         fullName: "مدیر سیستم",
         role: "admin",
         isActive: true,
-      });
+      }).onConflictDoNothing();
     }
 
     // Default settings are inserted idempotently on every load so upgrades

@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { members, loans } from "@/db/schema";
-import { eq, like, or, desc, count, sql } from "drizzle-orm";
+import { eq, ilike, or, and, desc, count } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import {
   generateMemberCode,
   getIranTodayISO,
   normalizeDateInput,
+  parseDatabaseId,
+  parsePositiveIntegerInput,
 } from "@/lib/utils";
+import { isRecord } from "@/lib/validation";
 
 export async function GET(req: NextRequest) {
   try {
@@ -15,13 +18,33 @@ export async function GET(req: NextRequest) {
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const search = searchParams.get("search") || "";
-    const page = parseInt(searchParams.get("page") || "1");
-    const limit = parseInt(searchParams.get("limit") || "20");
+    const search = (searchParams.get("search") || "").trim();
+    const page = parsePositiveIntegerInput(searchParams.get("page") || "1");
+    const limit = parsePositiveIntegerInput(searchParams.get("limit") || "20");
+    if (search.length > 200 || page === null || limit === null || limit > 100) {
+      return NextResponse.json({ error: "پارامترهای جست‌وجو یا صفحه‌بندی معتبر نیستند" }, { status: 400 });
+    }
     const offset = (page - 1) * limit;
+    if (!Number.isSafeInteger(offset)) {
+      return NextResponse.json({ error: "شماره صفحه بیش از حد مجاز است" }, { status: 400 });
+    }
     const activeOnly = searchParams.get("active") === "true";
+    const filters = [];
+    if (search) {
+      const pattern = `%${search}%`;
+      filters.push(or(
+        ilike(members.firstName, pattern),
+        ilike(members.lastName, pattern),
+        ilike(members.nationalId, pattern),
+        ilike(members.phone, pattern),
+        ilike(members.memberCode, pattern),
+        ilike(members.employeeId, pattern)
+      ));
+    }
+    if (activeOnly) filters.push(eq(members.isActive, true));
+    const where = filters.length ? and(...filters) : undefined;
 
-    let query = db.select({
+    const query = db.select({
       id: members.id,
       memberCode: members.memberCode,
       firstName: members.firstName,
@@ -41,41 +64,18 @@ export async function GET(req: NextRequest) {
       guarantorPhone: members.guarantorPhone,
       notes: members.notes,
       createdAt: members.createdAt,
-    }).from(members).$dynamic();
-
-    if (search) {
-      query = query.where(
-        or(
-          like(members.firstName, `%${search}%`),
-          like(members.lastName, `%${search}%`),
-          like(members.nationalId, `%${search}%`),
-          like(members.phone, `%${search}%`),
-          like(members.memberCode, `%${search}%`),
-          like(members.employeeId, `%${search}%`)
-        )
-      );
-    }
-
-    if (activeOnly) {
-      query = query.where(eq(members.isActive, true));
-    }
+    }).from(members);
 
     const [totalResult] = await db
       .select({ count: count() })
       .from(members)
-      .where(
-        search
-          ? or(
-              like(members.firstName, `%${search}%`),
-              like(members.lastName, `%${search}%`),
-              like(members.nationalId, `%${search}%`),
-              like(members.phone, `%${search}%`),
-              like(members.memberCode, `%${search}%`)
-            )
-          : undefined
-      );
+      .where(where);
 
-    const results = await query.orderBy(desc(members.createdAt)).limit(limit).offset(offset);
+    const results = await query
+      .where(where)
+      .orderBy(desc(members.createdAt))
+      .limit(limit)
+      .offset(offset);
 
     return NextResponse.json({
       members: results,
@@ -96,6 +96,10 @@ export async function POST(req: NextRequest) {
     if (session.role === "viewer") return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
 
     const body = await req.json();
+    const guarantorId = body.guarantorId ? parseDatabaseId(body.guarantorId) : null;
+    if (body.guarantorId && guarantorId === null) {
+      return NextResponse.json({ error: "شناسه ضامن معتبر نیست" }, { status: 400 });
+    }
 
     // Check duplicate national ID
     const existing = await db
@@ -130,7 +134,7 @@ export async function POST(req: NextRequest) {
         guarantorName: body.guarantorName || null,
         guarantorPhone: body.guarantorPhone || null,
         guarantorNationalId: body.guarantorNationalId || null,
-        guarantorId: body.guarantorId ? parseInt(body.guarantorId) : null,
+        guarantorId,
         isActive: true,
         notes: body.notes || null,
         joinDate: normalizeDateInput(body.joinDate) || getIranTodayISO(),

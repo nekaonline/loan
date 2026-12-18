@@ -4,6 +4,7 @@ import { guarantors, guarantorships, loans, members } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
+import { parseDatabaseId } from "@/lib/utils";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -12,7 +13,10 @@ export async function GET(_req: NextRequest, { params }: Context) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   await ensureSchema();
 
-  const id = Number((await params).id);
+  const id = parseDatabaseId((await params).id);
+  if (id === null) {
+    return NextResponse.json({ error: "شناسه ضامن معتبر نیست" }, { status: 400 });
+  }
   const [guarantor] = await db.select().from(guarantors).where(eq(guarantors.id, id)).limit(1);
   if (!guarantor) {
     return NextResponse.json({ error: "ضامن یافت نشد" }, { status: 404 });
@@ -47,7 +51,10 @@ export async function PUT(req: NextRequest, { params }: Context) {
     return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
   await ensureSchema();
 
-  const id = Number((await params).id);
+  const id = parseDatabaseId((await params).id);
+  if (id === null) {
+    return NextResponse.json({ error: "شناسه ضامن معتبر نیست" }, { status: 400 });
+  }
   const body = await req.json();
   const [updated] = await db
     .update(guarantors)
@@ -79,7 +86,10 @@ export async function DELETE(_req: NextRequest, { params }: Context) {
     return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
   await ensureSchema();
 
-  const id = Number((await params).id);
+  const id = parseDatabaseId((await params).id);
+  if (id === null) {
+    return NextResponse.json({ error: "شناسه ضامن معتبر نیست" }, { status: 400 });
+  }
   const [updated] = await db
     .update(guarantors)
     .set({ isActive: false })

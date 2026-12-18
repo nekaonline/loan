@@ -4,6 +4,8 @@ import { guarantors, guarantorships, loans, members } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
+import { parseDatabaseId } from "@/lib/utils";
+import { isRecord, optionalText } from "@/lib/validation";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -12,7 +14,10 @@ export async function GET(_req: NextRequest, { params }: Context) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   await ensureSchema();
 
-  const loanId = Number((await params).id);
+  const loanId = parseDatabaseId((await params).id);
+  if (loanId === null) {
+    return NextResponse.json({ error: "شناسه وام معتبر نیست" }, { status: 400 });
+  }
   const list = await db
     .select({
       id: guarantorships.id,
@@ -39,9 +44,22 @@ export async function POST(req: NextRequest, { params }: Context) {
     return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
   await ensureSchema();
 
-  const loanId = Number((await params).id);
-  const body = await req.json();
-  const guarantorId = Number(body.guarantorId);
+  const loanId = parseDatabaseId((await params).id);
+  if (loanId === null) {
+    return NextResponse.json({ error: "شناسه وام معتبر نیست" }, { status: 400 });
+  }
+  const body: unknown = await req.json().catch(() => null);
+  if (!isRecord(body)) {
+    return NextResponse.json({ error: "اطلاعات ضامن معتبر نیست" }, { status: 400 });
+  }
+  const guarantorId = parseDatabaseId(body.guarantorId);
+  if (guarantorId === null) {
+    return NextResponse.json({ error: "شناسه ضامن معتبر نیست" }, { status: 400 });
+  }
+  const notes = body.notes === undefined ? null : optionalText(body.notes, 2000);
+  if (notes === undefined) {
+    return NextResponse.json({ error: "توضیحات ضمانت معتبر نیست" }, { status: 400 });
+  }
 
   const [loan] = await db.select().from(loans).where(eq(loans.id, loanId)).limit(1);
   const [guarantor] = await db
@@ -62,7 +80,7 @@ export async function POST(req: NextRequest, { params }: Context) {
       guarantorId,
       loanId,
       memberId: loan.memberId,
-      notes: body.notes || null,
+      notes,
       createdBy: session.userId,
     })
     .returning();
@@ -88,8 +106,8 @@ export async function DELETE(req: NextRequest, { params }: Context) {
     return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
   await ensureSchema();
 
-  const id = Number(new URL(req.url).searchParams.get("id"));
-  if (!id) {
+  const id = parseDatabaseId(new URL(req.url).searchParams.get("id"));
+  if (id === null) {
     return NextResponse.json({ error: "شناسه ضمانت معتبر نیست" }, { status: 400 });
   }
   await db.delete(guarantorships).where(eq(guarantorships.id, id));
