@@ -4,6 +4,7 @@ import { guarantors } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
+import { normalizeCodeDigits } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   const session = await getSession();
@@ -43,10 +44,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const nationalId = normalizeCodeDigits(body.nationalId);
+  const phone = normalizeCodeDigits(body.phone);
+
   const [existing] = await db
     .select({ id: guarantors.id })
     .from(guarantors)
-    .where(eq(guarantors.nationalId, body.nationalId))
+    .where(eq(guarantors.nationalId, nationalId))
     .limit(1);
   if (existing) {
     return NextResponse.json(
@@ -60,8 +64,8 @@ export async function POST(req: NextRequest) {
     .values({
       firstName: body.firstName,
       lastName: body.lastName,
-      nationalId: body.nationalId,
-      phone: body.phone,
+      nationalId,
+      phone,
       phone2: body.phone2 || null,
       address: body.address || null,
       jobTitle: body.jobTitle || null,

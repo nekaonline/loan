@@ -126,9 +126,12 @@ loan_disbursement, installment_payment, fee, other) · `sms_log_status` (sent, f
   reminder logs, installments in one transaction.
 
 ### 5.3 Payments & receipts
-`POST /api/installments/:id/pay` — rejects already-paid and non-positive amounts; receiptNo defaults to
-`RC-<jalaliYYYYMMDD>-<installmentId>-<4 random>`; updates loan paid/remaining/status; inserts
-`installment_payment` fund transaction. Public receipt page `/receipt/<receiptNo>` shows it with QR.
+`POST /api/installments/:id/pay` — rejects already-paid, non-positive and overpayments (amount may not
+exceed the installment's remaining balance); **partial payments accumulate** into `paidAmount` and the
+installment only becomes `paid` (with receiptNo `RC-<jalaliYYYYMMDD>-<installmentId>-<4 random>`) once fully
+covered. The whole payment (installment + loan totals + fund transaction) runs in one transaction with a
+conditional update, so concurrent double-submits cannot double-credit. Public receipt page
+`/receipt/<receiptNo>` shows it with QR.
 
 ### 5.4 Public inquiry
 `/inquiry` (and sidebar «استعلام عضو»): national ID + full phone **or last 4 digits** → member loans and
@@ -223,7 +226,13 @@ BASE_URL=http://localhost:3000 npm run smoke   # 100 API checks — TEST DB ONLY
 6. JSX text: write the real ZWNJ character («‌»), never the escape `\u200c` (renders literally in JSX text).
 7. Schedulers run in-process (one per server process); first tick after 1 hour.
 8. Rate limiter is in-memory (resets on restart; per process).
-9. `/api/loans` GET ignores `search/status/memberId` params (UI only paginates).
+9. `/api/loans` GET supports `search/status/memberId` filters, and `total` reflects the filters. Loan lifecycle
+   is guarded: approve only from `pending`, reject only from `pending`/`approved`, disburse is atomic
+   (conditional update + installments + fund tx in one transaction) and can happen exactly once, and
+   active/paid loans cannot be edited. `getSession()` resolves against the DB, so deactivating a user or
+   changing their role takes effect immediately (not at token expiry); login is rate-limited (10/10min per
+   username+client). The last installment of a schedule absorbs rounding so installments sum exactly to
+   `totalPayable`.
 10. Backups don't contain attachment files — back up the `uploads/` folder separately.
 11. `JWT_SECRET` falls back to a hard-coded string if unset — production should set it.
 
@@ -235,6 +244,8 @@ BASE_URL=http://localhost:3000 npm run smoke   # 100 API checks — TEST DB ONLY
 | 2026-11-24 | PR #1 `4ef538e` | Jalali dates everywhere (`date-fns-jalali`, JalaliDatePicker, ISO storage), management reports with Excel/PDF export. |
 | 2026-11-28 | PR #2 `369d669` | Applied patch from a lost session (`01a20bdb-…patch`, generated against `977650f`, superset of PR #1): guarantors, public inquiry, receipts + QR, attachments, stored/auto backups with retention & dry-run, loan caps per role & active-loan limit, SMS reminder dedupe, report templates & date filters, rate limiting, `ensureSchema`, schedulers, unit tests. |
 | 2026-11-28 | PR #3 | LAN fixes (allowedDevOrigins, http-safe cookie, `-H 0.0.0.0` scripts, DB connect timeout, clear init/DB errors on login screen, 20 s load timeout); fixed loan delete failing when loan had attachments/guarantors; fixed literal `\u200c` on Backup page; `normalizeDateInput` treats `1403-06-10` as Jalali; `drizzle.config.ts` reads env + `npm run db:push`; added `scripts/smoke-test.mjs` (100 checks), `.env.example`, Persian README, this AGENTS.md. |
+| 2026-12-28 | PR #4 | One-click startup from the recovered patch (`start.bat`/`start.sh`/`start.command`, `scripts/start.mjs`, `compose.yaml`) adapted to the current codebase; fresh 14-table migration in `drizzle/`; `db:generate`/`db:migrate`/`db:studio` scripts. |
+| 2026-12-28 | PR #5 | Full module-by-module QA (unit + smoke 100/100 + browser pass over all 13 pages + live edge-case probes) and fixes: loan lifecycle guards (approve/reject/edit state checks, atomic single disbursement, last-installment rounding), partial installment payments with overpay/double-pay protection, session revocation via DB lookup + login rate limiting + inquiry target limiter, fund type/sign validation, loan-create validation (active member, rate/count bounds), members/loans list filters & totals, presence-based PUT updates (users/members/guarantors) with duplicate-national-ID and last-admin guards, Latin-digit normalization for national IDs/phones, duplicate/inactive guarantor attach checks, SMS fetch timeouts, backup restore of approved_by/paid_by/created_by columns, 400-instead-of-500 input validation, pagination clamping. |
 
 ## 10. Working agreements with the user
 

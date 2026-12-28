@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { members, loans, installments } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
-import { normalizeDateInput } from "@/lib/utils";
+import { normalizeDateInput, normalizeCodeDigits } from "@/lib/utils";
 
 export async function GET(
   req: NextRequest,
@@ -15,6 +15,9 @@ export async function GET(
 
     const { id } = await params;
     const memberId = parseInt(id);
+    if (!Number.isInteger(memberId)) {
+      return NextResponse.json({ error: "عضو یافت نشد" }, { status: 404 });
+    }
 
     const [member] = await db
       .select()
@@ -58,32 +61,63 @@ export async function PUT(
 
     const { id } = await params;
     const memberId = parseInt(id);
+    if (!Number.isInteger(memberId)) {
+      return NextResponse.json({ error: "عضو یافت نشد" }, { status: 404 });
+    }
     const body = await req.json();
+
+    // Duplicate national ID guard (excluding this member).
+    if (body.nationalId !== undefined) {
+      const nationalId = normalizeCodeDigits(body.nationalId);
+      const [dup] = await db
+        .select({ id: members.id })
+        .from(members)
+        .where(eq(members.nationalId, nationalId))
+        .limit(1);
+      if (dup && dup.id !== memberId) {
+        return NextResponse.json({ error: "کد ملی تکراری است" }, { status: 400 });
+      }
+    }
+
+    // Presence-based update: fields absent from the body stay untouched
+    // (previously a partial PUT wiped optional fields and re-activated
+    // soft-deleted members because isActive defaulted to true).
+    const updateData: Partial<typeof members.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (body.firstName !== undefined) updateData.firstName = body.firstName;
+    if (body.lastName !== undefined) updateData.lastName = body.lastName;
+    if (body.nationalId !== undefined)
+      updateData.nationalId = normalizeCodeDigits(body.nationalId);
+    if (body.phone !== undefined) updateData.phone = normalizeCodeDigits(body.phone);
+    if (body.phone2 !== undefined) updateData.phone2 = body.phone2 || null;
+    if (body.email !== undefined) updateData.email = body.email || null;
+    if (body.address !== undefined) updateData.address = body.address || null;
+    if (body.city !== undefined) updateData.city = body.city || null;
+    if (body.postalCode !== undefined) updateData.postalCode = body.postalCode || null;
+    if (body.birthDate !== undefined)
+      updateData.birthDate = normalizeDateInput(body.birthDate);
+    if (body.jobTitle !== undefined) updateData.jobTitle = body.jobTitle || null;
+    if (body.department !== undefined) updateData.department = body.department || null;
+    if (body.employeeId !== undefined) updateData.employeeId = body.employeeId || null;
+    if (body.guarantorName !== undefined)
+      updateData.guarantorName = body.guarantorName || null;
+    if (body.guarantorPhone !== undefined)
+      updateData.guarantorPhone = body.guarantorPhone
+        ? normalizeCodeDigits(body.guarantorPhone)
+        : null;
+    if (body.guarantorNationalId !== undefined)
+      updateData.guarantorNationalId = body.guarantorNationalId
+        ? normalizeCodeDigits(body.guarantorNationalId)
+        : null;
+    if (body.guarantorId !== undefined)
+      updateData.guarantorId = body.guarantorId ? parseInt(body.guarantorId) : null;
+    if (body.isActive !== undefined) updateData.isActive = Boolean(body.isActive);
+    if (body.notes !== undefined) updateData.notes = body.notes || null;
 
     const [updated] = await db
       .update(members)
-      .set({
-        firstName: body.firstName,
-        lastName: body.lastName,
-        nationalId: body.nationalId,
-        phone: body.phone,
-        phone2: body.phone2 || null,
-        email: body.email || null,
-        address: body.address || null,
-        city: body.city || null,
-        postalCode: body.postalCode || null,
-        birthDate: normalizeDateInput(body.birthDate),
-        jobTitle: body.jobTitle || null,
-        department: body.department || null,
-        employeeId: body.employeeId || null,
-        guarantorName: body.guarantorName || null,
-        guarantorPhone: body.guarantorPhone || null,
-        guarantorNationalId: body.guarantorNationalId || null,
-        guarantorId: body.guarantorId ? parseInt(body.guarantorId) : null,
-        isActive: body.isActive !== undefined ? body.isActive : true,
-        notes: body.notes || null,
-        updatedAt: new Date(),
-      })
+      .set(updateData)
       .where(eq(members.id, memberId))
       .returning();
 
@@ -109,6 +143,9 @@ export async function DELETE(
 
     const { id } = await params;
     const memberId = parseInt(id);
+    if (!Number.isInteger(memberId)) {
+      return NextResponse.json({ error: "عضو یافت نشد" }, { status: 404 });
+    }
 
     // Check if member has active loans
     const activeLoans = await db

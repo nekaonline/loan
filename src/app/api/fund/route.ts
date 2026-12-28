@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { fundTransactions, members } from "@/db/schema";
 import { eq, desc, sum, sql } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
-import { getIranTodayISO, normalizeDateInput } from "@/lib/utils";
+import { getIranTodayISO, normalizeDateInput, parsePagination } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,9 +12,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const page = parseInt(searchParams.get("page") || "1");
-    const limit = parseInt(searchParams.get("limit") || "20");
-    const offset = (page - 1) * limit;
+    const { limit, offset } = parsePagination(
+      searchParams.get("page"),
+      searchParams.get("limit")
+    );
 
     const transactions = await db
       .select({
@@ -66,11 +67,33 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
 
+    const TRANSACTION_TYPES = [
+      "deposit",
+      "withdrawal",
+      "loan_disbursement",
+      "installment_payment",
+      "fee",
+      "other",
+    ];
+    if (!TRANSACTION_TYPES.includes(body.type)) {
+      return NextResponse.json({ error: "نوع تراکنش معتبر نیست" }, { status: 400 });
+    }
+
+    const rawAmount = parseFloat(body.amount);
+    if (!Number.isFinite(rawAmount) || rawAmount === 0) {
+      return NextResponse.json({ error: "مبلغ تراکنش معتبر نیست" }, { status: 400 });
+    }
+    // Sign convention: outflows (withdrawal / loan disbursement) are stored
+    // negative, everything else positive — regardless of the sign typed in.
+    const isOutflow =
+      body.type === "withdrawal" || body.type === "loan_disbursement";
+    const amount = isOutflow ? -Math.abs(rawAmount) : Math.abs(rawAmount);
+
     const [newTransaction] = await db
       .insert(fundTransactions)
       .values({
         type: body.type,
-        amount: body.amount.toString(),
+        amount: amount.toString(),
         description: body.description || null,
         memberId: body.memberId ? parseInt(body.memberId) : null,
         referenceNo: body.referenceNo || null,

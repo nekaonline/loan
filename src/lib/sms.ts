@@ -90,6 +90,9 @@ export async function sendSms(
           message,
           sender: smsConfig.sender,
         }),
+        // A hanging provider must not block the request (or the hourly
+        // scheduler) forever.
+        signal: AbortSignal.timeout(15_000),
       });
       response = await res.json();
       success = response?.return?.status === 200;
@@ -106,6 +109,7 @@ export async function sendSms(
           from: smsConfig.sender,
           text: message,
         }),
+        signal: AbortSignal.timeout(15_000),
       });
       response = await res.json();
       success = response?.Value > 0;
@@ -124,6 +128,7 @@ export async function sendSms(
           from: smsConfig.sender,
           text: message,
         }),
+        signal: AbortSignal.timeout(15_000),
       });
       response = await res.json();
       success = res.ok;
@@ -184,7 +189,10 @@ export async function sendInstallmentReminders(options: { force?: boolean } = {}
     .where(eq(settings.key, "sms_reminder_days"))
     .limit(1);
 
-  const daysBefore = parseInt(daysBeforeRow[0]?.value || "3");
+  const parsedDays = parseInt(daysBeforeRow[0]?.value || "3", 10);
+  const daysBefore = Number.isFinite(parsedDays)
+    ? Math.min(30, Math.max(0, parsedDays))
+    : 3;
   const reminderDateStr = addDaysISO(getIranTodayISO(), daysBefore);
 
   const pendingInstallments = await db
@@ -220,10 +228,10 @@ export async function sendInstallmentReminders(options: { force?: boolean } = {}
     }
     const phone = member.phone;
     const message = template
-      .replace("{name}", `${member.firstName} ${member.lastName}`)
-      .replace("{installment_no}", String(installment.installmentNo))
-      .replace("{amount}", new Intl.NumberFormat("fa-IR").format(parseFloat(installment.amount)))
-      .replace("{due_date}", formatDate(installment.dueDate));
+      .replaceAll("{name}", `${member.firstName} ${member.lastName}`)
+      .replaceAll("{installment_no}", String(installment.installmentNo))
+      .replaceAll("{amount}", new Intl.NumberFormat("fa-IR").format(parseFloat(installment.amount)))
+      .replaceAll("{due_date}", formatDate(installment.dueDate));
 
     const result = await sendSms(phone, message, member.id, installment.id);
     if (result.success) sent++;

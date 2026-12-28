@@ -9,6 +9,7 @@ import {
   getIranTodayISO,
   normalizeDateInput,
   formatNumber,
+  parsePagination,
 } from "@/lib/utils";
 import { getLoanPolicy, maxAmountForRole } from "@/lib/policy";
 
@@ -21,10 +22,36 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || "";
     const status = searchParams.get("status") || "";
-    const memberId = searchParams.get("memberId") || "";
-    const page = parseInt(searchParams.get("page") || "1");
-    const limit = parseInt(searchParams.get("limit") || "20");
-    const offset = (page - 1) * limit;
+    const memberIdParam = searchParams.get("memberId") || "";
+    const { page, limit, offset } = parsePagination(
+      searchParams.get("page"),
+      searchParams.get("limit")
+    );
+
+    const LOAN_STATUSES = ["pending", "approved", "active", "paid", "rejected"] as const;
+    if (status && !(LOAN_STATUSES as readonly string[]).includes(status)) {
+      return NextResponse.json({ error: "وضعیت وام معتبر نیست" }, { status: 400 });
+    }
+    const memberId = memberIdParam ? Number(memberIdParam) : NaN;
+    if (memberIdParam && !Number.isInteger(memberId)) {
+      return NextResponse.json({ error: "شناسه عضو معتبر نیست" }, { status: 400 });
+    }
+
+    const conditions = [];
+    if (status) conditions.push(eq(loans.status, status as (typeof LOAN_STATUSES)[number]));
+    if (memberIdParam) conditions.push(eq(loans.memberId, memberId));
+    if (search) {
+      conditions.push(
+        or(
+          like(loans.loanCode, `%${search}%`),
+          like(members.firstName, `%${search}%`),
+          like(members.lastName, `%${search}%`),
+          like(members.nationalId, `%${search}%`),
+          like(members.phone, `%${search}%`)
+        )
+      );
+    }
+    const whereClause = conditions.length ? and(...conditions) : undefined;
 
     const allLoans = await db
       .select({
@@ -53,11 +80,17 @@ export async function GET(req: NextRequest) {
       })
       .from(loans)
       .leftJoin(members, eq(loans.memberId, members.id))
+      .$dynamic()
+      .where(whereClause)
       .orderBy(desc(loans.createdAt))
       .limit(limit)
       .offset(offset);
 
-    const [totalResult] = await db.select({ count: count() }).from(loans);
+    const [totalResult] = await db
+      .select({ count: count() })
+      .from(loans)
+      .leftJoin(members, eq(loans.memberId, members.id))
+      .where(whereClause);
 
     return NextResponse.json({
       loans: allLoans,
@@ -90,14 +123,29 @@ export async function POST(req: NextRequest) {
     if (!member) {
       return NextResponse.json({ error: "عضو یافت نشد" }, { status: 404 });
     }
+    if (!member.isActive) {
+      return NextResponse.json(
+        { error: "این عضو غیرفعال است و امکان ثبت وام جدید برای او وجود ندارد" },
+        { status: 400 }
+      );
+    }
 
     const principal = parseFloat(body.amount);
     const interestRate = parseFloat(body.interestRate || "0");
-    const installmentCount = parseInt(body.installmentCount);
+    const installmentCount = Number(body.installmentCount);
 
-    if (!Number.isFinite(principal) || principal <= 0 || installmentCount < 1) {
+    if (
+      !Number.isFinite(principal) ||
+      principal <= 0 ||
+      !Number.isInteger(installmentCount) ||
+      installmentCount < 1 ||
+      installmentCount > 360 ||
+      !Number.isFinite(interestRate) ||
+      interestRate < 0 ||
+      interestRate > 100
+    ) {
       return NextResponse.json(
-        { error: "مبلغ وام و تعداد اقساط باید معتبر باشند" },
+        { error: "مبلغ وام، تعداد اقساط (۱ تا ۳۶۰) و نرخ سود (۰ تا ۱۰۰) باید معتبر باشند" },
         { status: 400 }
       );
     }

@@ -211,33 +211,34 @@ export async function restoreBackupPayload(payload: BackupPayload): Promise<void
     await insertRows(
       client,
       "loans",
-      ["id", "loan_code", "member_id", "amount", "interest_rate", "installment_count", "installment_amount", "total_payable", "paid_amount", "remaining_amount", "status", "purpose", "request_date", "approval_date", "disbursement_date", "first_installment_date", "notes", "created_at", "updated_at"],
+      ["id", "loan_code", "member_id", "amount", "interest_rate", "installment_count", "installment_amount", "total_payable", "paid_amount", "remaining_amount", "status", "purpose", "request_date", "approval_date", "disbursement_date", "first_installment_date", "notes", "approved_by", "created_by", "created_at", "updated_at"],
       (data.loans || []).map((l) => [
         l.id, l.loanCode, l.memberId, l.amount, l.interestRate,
         l.installmentCount, l.installmentAmount, l.totalPayable, l.paidAmount,
         l.remainingAmount, l.status, l.purpose, l.requestDate, l.approvalDate,
-        l.disbursementDate, l.firstInstallmentDate, l.notes, l.createdAt, l.updatedAt,
+        l.disbursementDate, l.firstInstallmentDate, l.notes,
+        l.approvedBy ?? null, l.createdBy ?? null, l.createdAt, l.updatedAt,
       ])
     );
 
     await insertRows(
       client,
       "installments",
-      ["id", "loan_id", "member_id", "installment_no", "due_date", "amount", "principal_amount", "interest_amount", "paid_amount", "paid_date", "status", "receipt_no", "notes", "created_at", "updated_at"],
+      ["id", "loan_id", "member_id", "installment_no", "due_date", "amount", "principal_amount", "interest_amount", "paid_amount", "paid_date", "status", "receipt_no", "notes", "paid_by", "created_at", "updated_at"],
       (data.installments || []).map((i) => [
         i.id, i.loanId, i.memberId, i.installmentNo, i.dueDate, i.amount,
         i.principalAmount, i.interestAmount, i.paidAmount, i.paidDate,
-        i.status, i.receiptNo, i.notes, i.createdAt, i.updatedAt,
+        i.status, i.receiptNo, i.notes, i.paidBy ?? null, i.createdAt, i.updatedAt,
       ])
     );
 
     await insertRows(
       client,
       "fund_transactions",
-      ["id", "type", "amount", "description", "member_id", "loan_id", "reference_no", "transaction_date", "created_at"],
+      ["id", "type", "amount", "description", "member_id", "loan_id", "reference_no", "transaction_date", "created_at", "created_by"],
       (data.fundTransactions || []).map((t) => [
         t.id, t.type, t.amount, t.description, t.memberId, t.loanId,
-        t.referenceNo, t.transactionDate, t.createdAt,
+        t.referenceNo, t.transactionDate, t.createdAt, t.createdBy ?? null,
       ])
     );
 

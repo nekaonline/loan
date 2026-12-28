@@ -11,7 +11,7 @@ import {
   smsLogs,
   smsReminderLogs,
 } from "@/db/schema";
-import { eq, desc, inArray } from "drizzle-orm";
+import { and, eq, desc, inArray } from "drizzle-orm";
 import { safeUploadPath } from "@/lib/uploads";
 import { ensureSchema } from "@/lib/schema-setup";
 import { getSession } from "@/lib/auth";
@@ -21,6 +21,7 @@ import {
   getIranTodayISO,
   normalizeDateInput,
   formatNumber,
+  installmentAmountForIndex,
 } from "@/lib/utils";
 import { getLoanPolicy, maxAmountForRole } from "@/lib/policy";
 
@@ -35,6 +36,9 @@ export async function GET(
 
     const { id } = await params;
     const loanId = parseInt(id);
+    if (!Number.isInteger(loanId)) {
+      return NextResponse.json({ error: "وام یافت نشد" }, { status: 404 });
+    }
 
     const [loan] = await db
       .select({
@@ -97,6 +101,9 @@ export async function PUT(
 
     const { id } = await params;
     const loanId = parseInt(id);
+    if (!Number.isInteger(loanId)) {
+      return NextResponse.json({ error: "وام یافت نشد" }, { status: 404 });
+    }
     const body = await req.json();
 
     const [existingLoan] = await db
@@ -111,6 +118,12 @@ export async function PUT(
 
     // Handle approval + disbursement
     if (body.action === "approve") {
+      if (existingLoan.status !== "pending") {
+        return NextResponse.json(
+          { error: "فقط وام در انتظار تأیید را می‌توان تأیید کرد" },
+          { status: 400 }
+        );
+      }
       const [updated] = await db
         .update(loans)
         .set({
@@ -138,68 +151,104 @@ export async function PUT(
         normalizeDateInput(body.firstInstallmentDate) ||
         addJalaliMonthsISO(disbursementDate, 1);
 
-      const [updated] = await db
-        .update(loans)
-        .set({
-          status: "active",
-          disbursementDate,
-          firstInstallmentDate,
-          updatedAt: new Date(),
-        })
-        .where(eq(loans.id, loanId))
-        .returning();
+      // Disbursement is atomic: the conditional status update guarantees a
+      // loan can be disbursed exactly once, even under retries/double clicks.
+      let updated;
+      try {
+        updated = await db.transaction(async (tx) => {
+          const [claimed] = await tx
+            .update(loans)
+            .set({
+              status: "active",
+              disbursementDate,
+              firstInstallmentDate,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(loans.id, loanId), eq(loans.status, "approved")))
+            .returning();
+          if (!claimed) throw new Error("ALREADY_DISBURSED");
 
-      // Generate installment schedule
-      const principal = parseFloat(existingLoan.amount);
-      const interestRate = parseFloat(existingLoan.interestRate);
-      const installmentCount = existingLoan.installmentCount;
-      const installmentAmount = parseFloat(existingLoan.installmentAmount);
+          // Generate installment schedule (last row absorbs rounding so the
+          // schedule sums exactly to totalPayable).
+          const principal = parseFloat(existingLoan.amount);
+          const interestRate = parseFloat(existingLoan.interestRate);
+          const installmentCount = existingLoan.installmentCount;
+          const regularAmount = parseFloat(existingLoan.installmentAmount);
+          const totalPayable = parseFloat(existingLoan.totalPayable);
 
-      const installmentValues = [];
-      let remainingPrincipal = principal;
+          const installmentValues = [];
+          let remainingPrincipal = principal;
 
-      for (let i = 1; i <= installmentCount; i++) {
-        const dueDate = addJalaliMonthsISO(firstInstallmentDate, i - 1);
-        let interestAmt = 0;
-        let principalAmt = installmentAmount;
+          for (let n = 1; n <= installmentCount; n++) {
+            const dueDate = addJalaliMonthsISO(firstInstallmentDate, n - 1);
+            const amount = installmentAmountForIndex(
+              totalPayable,
+              regularAmount,
+              installmentCount,
+              n
+            );
+            let interestAmt = 0;
+            let principalAmt = amount;
 
-        if (interestRate > 0) {
-          const monthlyRate = interestRate / 100 / 12;
-          interestAmt = remainingPrincipal * monthlyRate;
-          principalAmt = installmentAmount - interestAmt;
-          remainingPrincipal -= principalAmt;
-        }
+            if (interestRate > 0) {
+              const monthlyRate = interestRate / 100 / 12;
+              interestAmt = remainingPrincipal * monthlyRate;
+              principalAmt = Math.max(0, amount - interestAmt);
+              if (n === installmentCount) {
+                principalAmt = Math.max(0, remainingPrincipal);
+                interestAmt = Math.max(0, amount - principalAmt);
+              }
+              remainingPrincipal -= principalAmt;
+            }
 
-        installmentValues.push({
-          loanId,
-          memberId: existingLoan.memberId,
-          installmentNo: i,
-          dueDate,
-          amount: installmentAmount.toString(),
-          principalAmount: Math.max(0, principalAmt).toFixed(2),
-          interestAmount: Math.max(0, interestAmt).toFixed(2),
-          paidAmount: "0",
-          status: "pending" as const,
+            installmentValues.push({
+              loanId,
+              memberId: existingLoan.memberId,
+              installmentNo: n,
+              dueDate,
+              amount: amount.toString(),
+              principalAmount: Math.max(0, principalAmt).toFixed(2),
+              interestAmount: Math.max(0, interestAmt).toFixed(2),
+              paidAmount: "0",
+              status: "pending" as const,
+            });
+          }
+
+          await tx.insert(installments).values(installmentValues);
+
+          // Record fund transaction
+          await tx.insert(fundTransactions).values({
+            type: "loan_disbursement",
+            amount: `-${existingLoan.amount}`,
+            description: `پرداخت وام ${existingLoan.loanCode} به عضو`,
+            memberId: existingLoan.memberId,
+            loanId,
+            transactionDate: disbursementDate,
+            createdBy: session.userId,
+          });
+
+          return claimed;
         });
+      } catch (error) {
+        if (error instanceof Error && error.message === "ALREADY_DISBURSED") {
+          return NextResponse.json(
+            { error: "این وام قبلاً پرداخت شده است" },
+            { status: 400 }
+          );
+        }
+        throw error;
       }
-
-      await db.insert(installments).values(installmentValues);
-
-      // Record fund transaction
-      await db.insert(fundTransactions).values({
-        type: "loan_disbursement",
-        amount: `-${existingLoan.amount}`,
-        description: `پرداخت وام ${existingLoan.loanCode} به عضو`,
-        memberId: existingLoan.memberId,
-        loanId,
-        transactionDate: disbursementDate,
-        createdBy: session.userId,
-      });
 
       return NextResponse.json({ loan: updated });
     }
 
     if (body.action === "reject") {
+      if (existingLoan.status !== "pending" && existingLoan.status !== "approved") {
+        return NextResponse.json(
+          { error: "فقط وام در انتظار بررسی یا تأییدشده را می‌توان رد کرد" },
+          { status: 400 }
+        );
+      }
       const [updated] = await db
         .update(loans)
         .set({
@@ -212,7 +261,15 @@ export async function PUT(
       return NextResponse.json({ loan: updated });
     }
 
-    // General update
+    // General update — only before disbursement; editing an active/paid
+    // loan would desync its installment schedule and fund history.
+    if (existingLoan.status === "active" || existingLoan.status === "paid") {
+      return NextResponse.json(
+        { error: "وام فعال یا پرداخت‌شده قابل ویرایش نیست" },
+        { status: 400 }
+      );
+    }
+
     const principal = body.amount
       ? parseFloat(body.amount)
       : parseFloat(existingLoan.amount);
@@ -234,8 +291,22 @@ export async function PUT(
       ? parseFloat(body.interestRate)
       : parseFloat(existingLoan.interestRate);
     const installmentCount = body.installmentCount
-      ? parseInt(body.installmentCount)
+      ? Number(body.installmentCount)
       : existingLoan.installmentCount;
+
+    if (
+      !Number.isFinite(interestRate) ||
+      interestRate < 0 ||
+      interestRate > 100 ||
+      !Number.isInteger(installmentCount) ||
+      installmentCount < 1 ||
+      installmentCount > 360
+    ) {
+      return NextResponse.json(
+        { error: "تعداد اقساط (۱ تا ۳۶۰) و نرخ سود (۰ تا ۱۰۰) باید معتبر باشند" },
+        { status: 400 }
+      );
+    }
 
     const { installmentAmount, totalPayable } = calculateInstallments(
       principal,
@@ -281,6 +352,9 @@ export async function DELETE(
 
     const { id } = await params;
     const loanId = parseInt(id);
+    if (!Number.isInteger(loanId)) {
+      return NextResponse.json({ error: "وام یافت نشد" }, { status: 404 });
+    }
 
     const [loan] = await db
       .select()

@@ -19,5 +19,9 @@ export function rateLimit(key: string, limit = 10, windowMs = 10 * 60 * 1000): b
 }
 
 export function clientKey(headers: Headers): string {
-  return headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  // Use the LAST hop: proxies append the real client IP at the end, while
+  // everything before it is client-supplied and can be spoofed.
+  const forwardedFor = headers.get("x-forwarded-for");
+  const hops = forwardedFor?.split(",").map((part) => part.trim()).filter(Boolean);
+  return hops?.[hops.length - 1] || "unknown";
 }
