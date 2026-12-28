@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { verifyPassword, createToken } from "@/lib/auth";
+import { clientKey, rateLimit } from "@/lib/rate-limit";
 
 function isHttpsRequest(req: NextRequest): boolean {
   if (process.env.COOKIE_SECURE === "true") return true;
@@ -19,6 +20,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "نام کاربری و رمز عبور الزامی است" },
         { status: 400 }
+      );
+    }
+
+    // Throttle password guessing: at most 10 attempts per 10 minutes for
+    // this username from this client.
+    if (
+      !rateLimit(
+        `login:${clientKey(req.headers)}:${String(username).trim().toLowerCase()}`,
+        10
+      )
+    ) {
+      return NextResponse.json(
+        { error: "تعداد تلاش‌های ورود زیاد است، لطفاً کمی بعد دوباره تلاش کنید" },
+        { status: 429 }
       );
     }
 

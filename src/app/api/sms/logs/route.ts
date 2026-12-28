@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { smsLogs, members } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
+import { parsePagination } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
   try {
@@ -11,9 +12,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const page = parseInt(searchParams.get("page") || "1");
-    const limit = parseInt(searchParams.get("limit") || "20");
-    const offset = (page - 1) * limit;
+    const { limit, offset } = parsePagination(
+      searchParams.get("page"),
+      searchParams.get("limit")
+    );
 
     const logs = await db
       .select({

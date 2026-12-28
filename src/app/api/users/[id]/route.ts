@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { getSession, hashPassword } from "@/lib/auth";
 
 export async function PUT(
@@ -12,23 +12,60 @@ export async function PUT(
     const session = await getSession();
     if (!session)
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    if (session.role !== "admin" && session.userId !== parseInt((await params).id))
-      return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
-
     const { id } = await params;
     const userId = parseInt(id);
+    if (!Number.isInteger(userId)) {
+      return NextResponse.json({ error: "کاربر یافت نشد" }, { status: 404 });
+    }
+    if (session.role !== "admin" && session.userId !== userId)
+      return NextResponse.json({ error: "دسترسی محدود" }, { status: 403 });
+
     const body = await req.json();
 
+    const [target] = await db
+      .select({ id: users.id, role: users.role, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!target) {
+      return NextResponse.json({ error: "کاربر یافت نشد" }, { status: 404 });
+    }
+
+    const ROLES = ["admin", "manager", "viewer"];
+    if (body.role !== undefined && !ROLES.includes(body.role)) {
+      return NextResponse.json({ error: "نقش کاربر معتبر نیست" }, { status: 400 });
+    }
+
+    // Never demote/deactivate the last active admin (lockout guard).
+    const losesAdmin =
+      target.role === "admin" &&
+      target.isActive &&
+      ((body.isActive !== undefined && !body.isActive) ||
+        (body.role !== undefined && body.role !== "admin"));
+    if (losesAdmin) {
+      const [adminCount] = await db
+        .select({ value: count() })
+        .from(users)
+        .where(and(eq(users.role, "admin"), eq(users.isActive, true)));
+      if (adminCount.value <= 1) {
+        return NextResponse.json(
+          { error: "آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل داد" },
+          { status: 400 }
+        );
+      }
+    }
+
+    // Presence-based update: absent fields stay untouched.
     const updateData: Partial<typeof users.$inferInsert> = {
-      fullName: body.fullName,
-      email: body.email || null,
-      phone: body.phone || null,
       updatedAt: new Date(),
     };
+    if (body.fullName !== undefined) updateData.fullName = body.fullName;
+    if (body.email !== undefined) updateData.email = body.email || null;
+    if (body.phone !== undefined) updateData.phone = body.phone || null;
 
     if (session.role === "admin") {
-      updateData.role = body.role;
-      updateData.isActive = body.isActive;
+      if (body.role !== undefined) updateData.role = body.role;
+      if (body.isActive !== undefined) updateData.isActive = Boolean(body.isActive);
     }
 
     if (body.password) {
@@ -67,12 +104,37 @@ export async function DELETE(
 
     const { id } = await params;
     const userId = parseInt(id);
+    if (!Number.isInteger(userId)) {
+      return NextResponse.json({ error: "کاربر یافت نشد" }, { status: 404 });
+    }
 
     if (userId === session.userId) {
       return NextResponse.json(
         { error: "نمی‌توانید حساب خود را حذف کنید" },
         { status: 400 }
       );
+    }
+
+    const [target] = await db
+      .select({ id: users.id, role: users.role, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!target) {
+      return NextResponse.json({ error: "کاربر یافت نشد" }, { status: 404 });
+    }
+
+    if (target.role === "admin" && target.isActive) {
+      const [adminCount] = await db
+        .select({ value: count() })
+        .from(users)
+        .where(and(eq(users.role, "admin"), eq(users.isActive, true)));
+      if (adminCount.value <= 1) {
+        return NextResponse.json(
+          { error: "آخرین مدیر سیستم را نمی‌توان غیرفعال کرد" },
+          { status: 400 }
+        );
+      }
     }
 
     await db

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { guarantors, guarantorships, loans, members } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { ensureSchema } from "@/lib/schema-setup";
 
@@ -53,6 +53,28 @@ export async function POST(req: NextRequest, { params }: Context) {
     return NextResponse.json(
       { error: "وام یا ضامن یافت نشد" },
       { status: 404 }
+    );
+  }
+  if (!guarantor.isActive) {
+    return NextResponse.json(
+      { error: "این ضامن غیرفعال است و امکان ثبت او به‌عنوان ضامن وجود ندارد" },
+      { status: 400 }
+    );
+  }
+  const [duplicate] = await db
+    .select({ id: guarantorships.id })
+    .from(guarantorships)
+    .where(
+      and(
+        eq(guarantorships.loanId, loanId),
+        eq(guarantorships.guarantorId, guarantorId)
+      )
+    )
+    .limit(1);
+  if (duplicate) {
+    return NextResponse.json(
+      { error: "این ضامن قبلاً برای این وام ثبت شده است" },
+      { status: 400 }
     );
   }
 

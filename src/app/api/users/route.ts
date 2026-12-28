@@ -45,6 +45,17 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
 
+    if (!body.username || !body.password || !body.fullName) {
+      return NextResponse.json(
+        { error: "نام کاربری، رمز عبور و نام و نام خانوادگی الزامی است" },
+        { status: 400 }
+      );
+    }
+    const ROLES = ["admin", "manager", "viewer"];
+    if (body.role !== undefined && body.role !== null && !ROLES.includes(body.role)) {
+      return NextResponse.json({ error: "نقش کاربر معتبر نیست" }, { status: 400 });
+    }
+
     const existing = await db
       .select({ id: users.id })
       .from(users)

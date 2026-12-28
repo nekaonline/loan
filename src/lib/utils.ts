@@ -264,6 +264,49 @@ export function calculateInstallments(
   };
 }
 
+/**
+ * Amount for one installment in a generated schedule. The regular amount is
+ * ceiled, so naively charging it for every row makes the schedule sum to
+ * more than `totalPayable`; the last installment absorbs the rounding
+ * difference so the schedule always sums exactly to `totalPayable`.
+ */
+export function installmentAmountForIndex(
+  totalPayable: number,
+  regularAmount: number,
+  installmentCount: number,
+  installmentNo: number
+): number {
+  if (installmentCount < 2 || installmentNo !== installmentCount) {
+    return regularAmount;
+  }
+  const lastAmount = totalPayable - regularAmount * (installmentCount - 1);
+  return lastAmount > 0 ? lastAmount : regularAmount;
+}
+
+/**
+ * Normalize a national ID / phone for storage: Latin digits, no spaces or
+ * dashes. The public inquiry lookup normalizes input the same way, so
+ * members typed with Persian digits (۰۹۱۲…) can still be found.
+ */
+export function normalizeCodeDigits(value: unknown): string {
+  return toLatinDigits(String(value ?? "")).replace(/[\s-]/g, "");
+}
+
+/** Clamp `page`/`limit` query params to sane values (defaults: 1 / 20, max 100). */
+export function parsePagination(
+  pageRaw: string | null,
+  limitRaw: string | null
+): { page: number; limit: number; offset: number } {
+  const pageValue = Number.parseInt(pageRaw ?? "", 10);
+  const limitValue = Number.parseInt(limitRaw ?? "", 10);
+  const page = Number.isFinite(pageValue) && pageValue >= 1 ? pageValue : 1;
+  const limit =
+    Number.isFinite(limitValue) && limitValue >= 1
+      ? Math.min(limitValue, 100)
+      : 20;
+  return { page, limit, offset: (page - 1) * limit };
+}
+
 /** @deprecated Use `addJalaliMonthsISO` for stored dates. */
 export function addMonths(date: Date, months: number): Date {
   return addJalaliMonthsToDate(date, months);

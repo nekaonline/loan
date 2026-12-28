@@ -1,7 +1,7 @@
 import { db } from "@/db";
 import { installments, loans, members } from "@/db/schema";
-import { desc, eq } from "drizzle-orm";
-import { formatDate, toLatinDigits } from "@/lib/utils";
+import { desc, eq, or } from "drizzle-orm";
+import { formatDate, toLatinDigits, toPersianDigits } from "@/lib/utils";
 import { ensureSchema } from "@/lib/schema-setup";
 
 export interface PublicLoan {
@@ -56,12 +56,20 @@ export async function findMemberForInquiry(
       joinDate: members.joinDate,
     })
     .from(members)
-    .where(eq(members.nationalId, nationalId))
+    // Members registered before digit normalization may be stored with
+    // Persian digits; accept both forms.
+    .where(
+      or(
+        eq(members.nationalId, nationalId),
+        eq(members.nationalId, toPersianDigits(nationalId))
+      )
+    )
     .limit(1);
 
   if (!member) return null;
+  const storedPhone = normalize(member.phone);
   const matchesPhone =
-    phone.length >= 10 ? member.phone === phone : member.phone.endsWith(phone);
+    phone.length >= 10 ? storedPhone === phone : storedPhone.endsWith(phone);
   if (!matchesPhone) return null;
 
   const loanRows = await db

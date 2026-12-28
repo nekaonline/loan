@@ -43,6 +43,17 @@ export async function GET(req: NextRequest) {
       .leftJoin(members, eq(installments.memberId, members.id))
       .$dynamic();
 
+    const INSTALLMENT_STATUSES = ["pending", "paid", "overdue"];
+    if (status && !INSTALLMENT_STATUSES.includes(status)) {
+      return NextResponse.json({ error: "وضعیت قسط معتبر نیست" }, { status: 400 });
+    }
+    if (memberId && !Number.isInteger(Number(memberId))) {
+      return NextResponse.json({ error: "شناسه عضو معتبر نیست" }, { status: 400 });
+    }
+    if (loanId && !Number.isInteger(Number(loanId))) {
+      return NextResponse.json({ error: "شناسه وام معتبر نیست" }, { status: 400 });
+    }
+
     if (status) {
       query = query.where(eq(installments.status, status as "pending" | "paid" | "overdue"));
     }

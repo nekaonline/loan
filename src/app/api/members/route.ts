@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { members, loans } from "@/db/schema";
-import { eq, like, or, desc, count, sql } from "drizzle-orm";
+import { and, eq, like, or, desc, count, sql } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import {
   generateMemberCode,
   getIranTodayISO,
   normalizeDateInput,
+  normalizeCodeDigits,
+  parsePagination,
 } from "@/lib/utils";
 
 export async function GET(req: NextRequest) {
@@ -16,35 +18,17 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const search = searchParams.get("search") || "";
-    const page = parseInt(searchParams.get("page") || "1");
-    const limit = parseInt(searchParams.get("limit") || "20");
-    const offset = (page - 1) * limit;
+    const { page, limit, offset } = parsePagination(
+      searchParams.get("page"),
+      searchParams.get("limit")
+    );
     const activeOnly = searchParams.get("active") === "true";
 
-    let query = db.select({
-      id: members.id,
-      memberCode: members.memberCode,
-      firstName: members.firstName,
-      lastName: members.lastName,
-      nationalId: members.nationalId,
-      phone: members.phone,
-      phone2: members.phone2,
-      email: members.email,
-      address: members.address,
-      city: members.city,
-      department: members.department,
-      jobTitle: members.jobTitle,
-      employeeId: members.employeeId,
-      isActive: members.isActive,
-      joinDate: members.joinDate,
-      guarantorName: members.guarantorName,
-      guarantorPhone: members.guarantorPhone,
-      notes: members.notes,
-      createdAt: members.createdAt,
-    }).from(members).$dynamic();
-
+    // One shared condition set for both the page query and the total count
+    // (previously the count ignored `active` and employeeId searches).
+    const conditions = [];
     if (search) {
-      query = query.where(
+      conditions.push(
         or(
           like(members.firstName, `%${search}%`),
           like(members.lastName, `%${search}%`),
@@ -55,27 +39,43 @@ export async function GET(req: NextRequest) {
         )
       );
     }
-
     if (activeOnly) {
-      query = query.where(eq(members.isActive, true));
+      conditions.push(eq(members.isActive, true));
     }
+    const whereClause = conditions.length ? and(...conditions) : undefined;
 
     const [totalResult] = await db
       .select({ count: count() })
       .from(members)
-      .where(
-        search
-          ? or(
-              like(members.firstName, `%${search}%`),
-              like(members.lastName, `%${search}%`),
-              like(members.nationalId, `%${search}%`),
-              like(members.phone, `%${search}%`),
-              like(members.memberCode, `%${search}%`)
-            )
-          : undefined
-      );
+      .where(whereClause);
 
-    const results = await query.orderBy(desc(members.createdAt)).limit(limit).offset(offset);
+    const results = await db
+      .select({
+        id: members.id,
+        memberCode: members.memberCode,
+        firstName: members.firstName,
+        lastName: members.lastName,
+        nationalId: members.nationalId,
+        phone: members.phone,
+        phone2: members.phone2,
+        email: members.email,
+        address: members.address,
+        city: members.city,
+        department: members.department,
+        jobTitle: members.jobTitle,
+        employeeId: members.employeeId,
+        isActive: members.isActive,
+        joinDate: members.joinDate,
+        guarantorName: members.guarantorName,
+        guarantorPhone: members.guarantorPhone,
+        notes: members.notes,
+        createdAt: members.createdAt,
+      })
+      .from(members)
+      .where(whereClause)
+      .orderBy(desc(members.createdAt))
+      .limit(limit)
+      .offset(offset);
 
     return NextResponse.json({
       members: results,
@@ -97,11 +97,20 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
 
+    if (!body.firstName || !body.lastName || !body.nationalId || !body.phone) {
+      return NextResponse.json(
+        { error: "نام، نام خانوادگی، کد ملی و تلفن عضو الزامی است" },
+        { status: 400 }
+      );
+    }
+    const nationalId = normalizeCodeDigits(body.nationalId);
+    const phone = normalizeCodeDigits(body.phone);
+
     // Check duplicate national ID
     const existing = await db
       .select({ id: members.id })
       .from(members)
-      .where(eq(members.nationalId, body.nationalId))
+      .where(eq(members.nationalId, nationalId))
       .limit(1);
 
     if (existing.length > 0) {
@@ -116,8 +125,8 @@ export async function POST(req: NextRequest) {
         memberCode,
         firstName: body.firstName,
         lastName: body.lastName,
-        nationalId: body.nationalId,
-        phone: body.phone,
+        nationalId,
+        phone,
         phone2: body.phone2 || null,
         email: body.email || null,
         address: body.address || null,

@@ -43,19 +43,30 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { settings: newSettings } = body;
 
+    if (
+      !newSettings ||
+      typeof newSettings !== "object" ||
+      Array.isArray(newSettings)
+    ) {
+      return NextResponse.json(
+        { error: "بدنه درخواست معتبر نیست" },
+        { status: 400 }
+      );
+    }
+
     for (const [key, value] of Object.entries(newSettings)) {
       await db
         .insert(settings)
         .values({
           key,
-          value: value as string,
+          value: String(value ?? ""),
           updatedBy: session.userId,
           updatedAt: new Date(),
         })
         .onConflictDoUpdate({
           target: settings.key,
           set: {
-            value: value as string,
+            value: String(value ?? ""),
             updatedBy: session.userId,
             updatedAt: new Date(),
           },

@@ -207,7 +207,7 @@ export default function Installments() {
                               <button
                                 onClick={() => {
                                   setPayModal(inst);
-                                  setPayForm({ amount: inst.amount, paidDate: getIranTodayISO(), receiptNo: "", notes: "" });
+                                  setPayForm({ amount: String(parseFloat(inst.amount) - parseFloat(inst.paidAmount || "0")), paidDate: getIranTodayISO(), receiptNo: "", notes: "" });
                                 }}
                                 className="btn btn-sm btn-success"
                               >
